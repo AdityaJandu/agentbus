@@ -137,7 +137,8 @@ func wallLines(t *testing.T, log string) []wallLine {
 // before any copy or agent, with the reason recorded on the turn. A runner
 // that can runs each harness's turn inside it: the harness is the wall's
 // command, started in the session's copy, with its own sandbox off, the
-// person's folder and the runner's data folder denied (the copy carved out),
+// person's folder and the runner's data folder denied (the work folder
+// hidden whole, with only the turn's own folders opened),
 // and no network filter. A Direct turn runs with no wall, as before.
 func TestXProcWallReportAndRefusal(t *testing.T) {
 	t.Parallel()

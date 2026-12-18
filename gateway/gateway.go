@@ -582,18 +582,28 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serve records and forwards a call of session, and of the run turn runTurn
 // when it is set; r's path is the vendor's.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn string) {
-	// Before anything of the call is read, kept or recorded.
-	rememberCredentials(r.Header, r.URL.RawQuery)
 	// A query escaped past what is read cannot be known to hold no token,
 	// nor be learned by redaction: refused before anything is kept (review
-	// r11). This reads only what the agent sent, never what goes on.
+	// r11). This reads only what the agent sent, never what goes on. A
+	// refused call keeps nothing but its method and path (refuseCall), so
+	// nothing it carries is remembered.
 	if _, readable := credentialValues(nil, r.URL.RawQuery); !readable {
 		g.refuseCall(w, r, session, runTurn, relayedOf(r.Context()) != nil, vendorUnreadable)
 		return
 	}
 	rl := relayedOf(r.Context())
+	// What a call carries is remembered (redact.Known) before anything of it
+	// is read, kept or recorded, but only once the call is the turn's: a
+	// call this gateway checks is remembered when the check takes it (its
+	// turn's own login, or its turn's stand-in), never when it is refused.
+	// The set is bounded, so values remembered from refused calls could push
+	// out what a running turn was handed (reported privately 2026-12-17).
+	turnChecked := g.credential.Read != nil && rl == nil
+	if !turnChecked {
+		rememberCredentials(r.Header, r.URL.RawQuery)
+	}
 	own := false
-	if g.credential.Read != nil && rl == nil {
+	if turnChecked {
 		// One rule per call, by the turn its path names: a turn on its tool's
 		// own login sends its calls to the vendor with the agent's own
 		// credential, and this gateway records them (own.go); any other
@@ -612,6 +622,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			release()
 		} else {
 			own = true
+			rememberCredentials(r.Header, r.URL.RawQuery)
 			r = r.WithContext(context.WithValue(r.Context(), ownKey{}, si))
 			// Held to the end, as a call that reads a credential is
 			// (holdThenRead): the turn's end is not stored while its body is
@@ -627,9 +638,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 		}
 	}
-	if g.credential.Read != nil && rl == nil && !own {
+	if turnChecked && !own {
 		// The call is the token's turn's, or it is answered here and goes
-		// nowhere: no hold, no event, no rewrite, no vendor.
+		// nowhere: no hold, no event, no rewrite, no vendor, and nothing it
+		// carries remembered.
 		if f := g.credential.Turn(r, session, runTurn); f != nil {
 			_ = r.Body.Close()
 			if f.ContentType != "" {
@@ -639,6 +651,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			_, _ = w.Write(f.Body)
 			return
 		}
+		rememberCredentials(r.Header, r.URL.RawQuery)
 		// Only a call the adapter records gets the credential: any other
 		// is refused, with the credential never read. Either way the turn
 		// is held open first.
