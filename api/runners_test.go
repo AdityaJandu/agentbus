@@ -142,6 +142,7 @@ func TestPendingMachines(t *testing.T) {
 		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","capacity":2,"protocol":13,"capabilities":{"os":"linux","arch":"arm64",`+
 			`"sandbox":{"can":false,"why":"AppArmor refuses user namespaces"}}}`))
 		r.Header.Del("Authorization")
+		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
 		resp, raw := do(t, r)
 		var l jobs.LoginStarted
 		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &l) != nil {
