@@ -1307,9 +1307,18 @@ func start(c config) (*service, error) {
 		oai.SetOwnLogin(ownChat)
 		gem.SetOwnLogin(ownCC)
 	}
+	// A run turn's prompt, as its turn.started holds it (on a runner, from
+	// its own store: the turn running now), fixes the turn's line in the
+	// gateway its agent calls (gateway offLine): own replay reads it the
+	// same way.
+	turnPrompt := func(session, turn string) (string, bool) {
+		p, _, _, found, err := replaySrc.TurnStart(session, turn)
+		return p, found && err == nil
+	}
 	for _, g := range gws {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
+		g.SetPrompts(turnPrompt)
 		if relayBase != "" {
 			g.SendExchange()
 			// Control restarting (an upgrade of agentbus up) refuses the

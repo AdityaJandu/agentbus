@@ -142,7 +142,7 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	}
 	waitFor(t, "the forwarded call", func() bool { mu.Lock(); defer mu.Unlock(); return gotPath != "" })
 	mu.Lock()
-	if gotPath != "/api/v1/messages" || gotAuth != "Bearer "+keyValue || !strings.Contains(gotBody, "fake turn") {
+	if gotPath != "/api/v1/messages" || gotAuth != "Bearer "+keyValue || !strings.Contains(gotBody, `"content":"hi"`) {
 		t.Errorf("OpenRouter got %s %q %s", gotPath, gotAuth, gotBody)
 	}
 	mu.Unlock()

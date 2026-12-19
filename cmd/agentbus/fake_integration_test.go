@@ -291,8 +291,10 @@ func fakeAgent() {
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
 	// Each offers a tool, as an agent's own call does: one with none is a
-	// side call, which ends no turn.
-	calls := []string{`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"fake turn"}]}`,
+	// side call, which ends no turn. The first carries the turn's prompt, as
+	// an agent's first call does: that marks the turn's own line (gateway
+	// offLine).
+	calls := []string{fakePrompted(`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"@PROMPT@"}]}`),
 		`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary of the turn so far"}]}`}
 	n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
