@@ -61,10 +61,29 @@ type Agent struct {
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
 	// Mode is what the agent may do, and its sessions take it: never whoever
 	// opens one.
-	Mode    string    `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
+	Mode string `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
+	// Home is whose config the agent's harness reads: HomePerson or
+	// HomeAgent. Set when the agent is created, never changed after (design
+	// 16.11). An agent stored without one reads HomePerson.
+	Home    string    `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions; only the tool's login is shared)."`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
 }
+
+// Home values (Agent.Home).
+const (
+	// HomePerson: the harness reads the person's own config folder.
+	HomePerson = "person"
+	// HomeAgent: the harness reads a config folder of the agent's own, one
+	// per agent on each machine that runs it (run.Request.AgentHome).
+	HomeAgent = "agent"
+)
+
+// BadHome is why a home is refused: a word that names none.
+const BadHome = "home must be person or agent"
+
+// HomeFixed is why an update that changes an agent's home is refused.
+const HomeFixed = "home is set when the agent is created and cannot be changed: create a new agent with the home you want"
 
 // Fields are what a person sets on an agent: everything but its id and times.
 type Fields struct {
@@ -76,6 +95,7 @@ type Fields struct {
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
+	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, with only the tool's login shared: the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // DefaultMode is the mode of an agent stored with none: a default agent with
@@ -120,6 +140,8 @@ func Check(f *Fields) string {
 	switch {
 	case f.Mode != "" && !validMode(f.Mode):
 		return BadMode
+	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
+		return BadHome
 	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
 		return "name must be 1 to 100 bytes of text on one line"
 	case planned(f.Harness):
@@ -350,6 +372,9 @@ func withMode(a Agent) Agent {
 	if a.Mode == "" {
 		a.Mode = DefaultMode
 	}
+	if a.Home == "" {
+		a.Home = HomePerson
+	}
 	return a
 }
 
@@ -388,7 +413,10 @@ func (e Editor) Create(f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	now := s.now().UTC()
-	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Created: now, Updated: now}
+	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Home: f.Home, Created: now, Updated: now}
+	if a.Home == "" {
+		a.Home = HomePerson
+	}
 	a.set(f)
 	if err := put(e.b, a, []string{string(a.ID)}); err != nil {
 		return Agent{}, err
@@ -418,6 +446,9 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	}
 	if why := s.nameTaken(f.Name, id); why != "" {
 		return Agent{}, &Invalid{why}
+	}
+	if f.Home != "" && f.Home != withMode(s.list[i]).Home {
+		return Agent{}, &Invalid{HomeFixed}
 	}
 	list := append([]Agent(nil), s.list...)
 	// An agent with no mode stored is the default's (withMode): an update that

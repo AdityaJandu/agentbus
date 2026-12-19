@@ -1722,9 +1722,11 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// record holds session.created.
 		req.Made = sp.Made
 		req.Harness, req.AgentID, req.Access, req.KeyEnv, req.AgentModel = sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv, sp.AgentModel
+		req.AgentHome = sp.AgentHome == queue.HomeAgent
 	default:
 		req.Harness, req.Folder, req.FolderRef = sp.Harness, at.folder, at.ref
 		req.AgentID, req.Access, req.KeyEnv, req.AgentModel = sp.AgentID, sp.Access, sp.KeyEnv, sp.AgentModel
+		req.AgentHome = sp.AgentHome == queue.HomeAgent
 		// The first turn opens the session the caller created for it.
 		req.NewSession = string(sp.Session)
 		if req.NewSession == "" {

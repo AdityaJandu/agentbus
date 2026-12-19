@@ -172,6 +172,19 @@ func (p cfgPlace) open() (*os.Root, error) {
 	return t.OpenRoot(p.rel)
 }
 
+// modelsPlace is where a turn's harness keeps its models cache: configPlace,
+// or, for a turn in its agent's own home (agentHome), the home's config
+// folder, looked up in a root on the home itself. The home's config folder
+// is the turn's to write, so a walled turn may swap it for a link to another
+// agent's; the home's top is in the runner's folder, which no turn writes
+// (review t_8d5610b311967422 P2: the root was HOME, or the folder itself).
+func modelsPlace(i harness.Info, env []string, dir, agentHome string) cfgPlace {
+	if agentHome != "" {
+		return cfgPlace{agentHome, i.ConfigDir}
+	}
+	return configPlace(i, env, dir)
+}
+
 // configPlace is configDir as a cfgPlace.
 func configPlace(i harness.Info, env []string, dir string) cfgPlace {
 	if i.ConfigEnv != "" {

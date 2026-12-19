@@ -706,8 +706,12 @@ type Event struct {
 	// SessionHome, on run.started: the run ran with HOME at the session's
 	// own home in a wall (harness.Info.WallHome), so its vendor's resume is
 	// there whatever its login (store.Continuation's ResumeSessionHome).
-	SessionHome bool   `json:"session_home,omitempty" doc:"On run.started: the run ran in a Copy or Sandbox wall with HOME at the session's own home, which its harness needs there. Its vendor's resume is in that home, whatever its login. Absent for every other run."`
-	Hold        string `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
+	SessionHome bool `json:"session_home,omitempty" doc:"On run.started: the run ran in a Copy or Sandbox wall with HOME at the session's own home, which its harness needs there. Its vendor's resume is in that home, whatever its login. Absent for every other run."`
+	// AgentHome, on run.started: the run's harness ran in the home of this
+	// saved agent, its own (agents.HomeAgent), on the runner, so its
+	// vendor's resume is there (store.Continuation's ResumeAgentHome).
+	AgentHome ids.AgentID `json:"agent_home,omitempty" doc:"On run.started: the run's harness read the config of this saved agent's own home on its runner, not the person's (the agent's home is agent). Absent for a run in the person's config."`
+	Hold      string      `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
 	// ExitCode, only on run.ended from a run: the child's exit code, or
 	// 128 plus the signal that ended it. Nil for a child closed by a service
 	// restart.

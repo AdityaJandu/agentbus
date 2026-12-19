@@ -241,20 +241,20 @@ func TestClaudeOwnServers(t *testing.T) {
 	_ = os.MkdirAll(conf, 0o700)
 	_ = os.WriteFile(filepath.Join(conf, ".claude.json"), []byte(`{"numStartups":3,"mcpServers":{"posthog":{"command":"x","env":{"K":"v"}},"dune":{"type":"http","url":"http://d"}}}`), 0o600)
 	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"home":{"command":"y"}}}`), 0o600)
-	if got := (claude{}).OwnServers([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + conf}); !slices.Equal(got, []string{"dune", "posthog"}) {
+	if got := (claude{}).OwnServers([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + conf}, ""); !slices.Equal(got, []string{"dune", "posthog"}) {
 		t.Errorf("config dir: %v", got)
 	}
-	if got := (claude{}).OwnServers([]string{"HOME=" + home}); !slices.Equal(got, []string{"home"}) {
+	if got := (claude{}).OwnServers([]string{"HOME=" + home}, ""); !slices.Equal(got, []string{"home"}) {
 		t.Errorf("home: %v", got)
 	}
 	_ = os.WriteFile(filepath.Join(conf, ".claude.json"), []byte(`{"mcpServers":`), 0o600)
-	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + conf}); len(got) != 0 {
+	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + conf}, ""); len(got) != 0 {
 		t.Errorf("broken file: %v", got)
 	}
-	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}); len(got) != 0 {
+	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}, ""); len(got) != 0 {
 		t.Errorf("no file: %v", got)
 	}
-	if got := OwnServers(agy{}, []string{"HOME=" + home}); len(got) != 0 {
+	if got := OwnServers(agy{}, []string{"HOME=" + home}, ""); len(got) != 0 {
 		t.Errorf("agy: %v", got)
 	}
 }
@@ -294,11 +294,11 @@ func TestCodexOwnServers(t *testing.T) {
 	_ = os.MkdirAll(conf, 0o700)
 	_ = os.WriteFile(filepath.Join(conf, "config.toml"), []byte("model = \"x\"\n[mcp_servers.linear]\nurl = \"http://l\"\n[mcp_servers.dune]\ncommand = \"d\"\n[mcp_servers.dune.env]\nK = \"v\"\n"), 0o600)
 	for _, env := range [][]string{{"CODEX_HOME=" + conf}, {"HOME=" + home}} {
-		if got := (codex{}).OwnServers(env); !slices.Equal(got, []string{"dune", "linear"}) {
+		if got := (codex{}).OwnServers(env, ""); !slices.Equal(got, []string{"dune", "linear"}) {
 			t.Errorf("%v: %v", env, got)
 		}
 	}
-	if got := (codex{}).OwnServers([]string{"CODEX_HOME=" + t.TempDir()}); len(got) != 0 {
+	if got := (codex{}).OwnServers([]string{"CODEX_HOME=" + t.TempDir()}, ""); len(got) != 0 {
 		t.Errorf("no file: %v", got)
 	}
 }

@@ -397,6 +397,10 @@ type GapError struct{ Next int64 }
 
 func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start at %d", e.Next) }
 
+// HomeAgent is Spec.AgentHome for a turn in its agent's own home
+// (agents.HomeAgent; queue imports nothing of agents).
+const HomeAgent = "agent"
+
 // Spec is what a turn job asks for. It is frozen when the job is made. A
 // session's first job names its workspace: Repo and Base (a git worktree the
 // runner makes), or Folder (used as it is, or with Isolate an isolated copy
@@ -459,6 +463,11 @@ type Spec struct {
 	// Empty for a turn on no saved agent (a harness named alone, a command
 	// line), which runs in its workspace's mode.
 	AgentMode string `json:"agent_mode,omitempty"`
+	// AgentHome: the home of the saved agent the turn runs on (agents.Agent.Home),
+	// filled by the control plane with AgentMode, never by the caller. "agent"
+	// runs the turn's harness in the agent's own home on the runner
+	// (run.Request.AgentHome); empty or "person" runs it as before.
+	AgentHome string `json:"agent_home,omitempty"`
 	// ApplyFrom and ApplyTo, for an apply job: the changesets
 	// (workspace.Changeset) it goes from and to, by their blobs in the
 	// control plane's store. ApplyFrom empty is the session's base: no turn
@@ -623,7 +632,7 @@ func (spec Spec) asked() Spec {
 	if a.AgentID != "" {
 		a.Harness = string(a.AgentID)
 	}
-	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.Wall = "", "", "", "", "", ""
+	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentHome, a.Wall = "", "", "", "", "", "", ""
 	a.Made = false
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.

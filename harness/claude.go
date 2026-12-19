@@ -46,6 +46,18 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
+		// The local login (Info.LocalLoginEnv). With CLAUDE_CONFIG_DIR at a
+		// folder of its own, claude 2.1.341
+		// answered "Not logged in": it looks for another Keychain item,
+		// Claude Code-credentials-<8 hex>. With
+		// CLAUDE_SECURESTORAGE_CONFIG_DIR set empty as well it ran a whole
+		// turn on the default login, and made no new Keychain item
+		// (measured 2026-12-17, macOS 13, DESIGN_packages 16.7). On Linux
+		// the login is the file ~/.claude/.credentials.json, which claude may
+		// replace by rename when it renews it, so it is reached by this
+		// variable there too, never by a link (16.7 point 4; not measured on
+		// Linux).
+		LocalLoginEnv: []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR="},
 		// What claude 2.1.333 writes in the real home on a turn, measured with
 		// every other home write refused (2026-12-07, srt 0.0.83, macOS 13):
 		// it finished its turn with these. Left refused on purpose, and it
@@ -230,7 +242,7 @@ func (claude) OwnInstructions([]string, string) string { return "" }
 // (Claude Code 2.1.323). Names only: a server's settings are never kept. A
 // missing file, or one that does not parse, names none: Claude Code then
 // loads none of it either.
-func (claude) OwnServers(env []string) []string {
+func (claude) OwnServers(env []string, anchor string) []string {
 	path := ""
 	if d := envValue(env, "CLAUDE_CONFIG_DIR"); d != "" {
 		path = filepath.Join(d, ".claude.json")
@@ -240,7 +252,7 @@ func (claude) OwnServers(env []string) []string {
 	if path == "" || !filepath.IsAbs(path) {
 		return nil
 	}
-	b, err := os.ReadFile(path)
+	b, err := readConfig(path, anchor)
 	if err != nil {
 		return nil
 	}

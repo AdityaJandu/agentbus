@@ -660,7 +660,9 @@ func fakeAgent() {
 	// its own three folders (its copy, temp and cache) and reads it back,
 	// then reads each path listed, a line each, in the file
 	// ABTEST_FAKE_PROBE_OTHERS names (read as the turn starts, so a test sets
-	// them between turns) and writes a file beside it. What it found goes to
+	// them between turns) and writes a file beside it. With
+	// ABTEST_FAKE_PROBE_CONFIG=1 its own config folder (CLAUDE_CONFIG_DIR,
+	// its agent's home) is one of its own too. What it found goes to
 	// probe.txt in its copy, a line each:
 	// "<own|other> <path> read=<ok|no> write=<ok|no>".
 	if name := os.Getenv("ABTEST_FAKE_PROBE"); name != "" {
@@ -683,8 +685,12 @@ func fakeAgent() {
 		}
 		// Not HOME: a turn on its tool's own login runs in the runner's own
 		// home, which its wall does not let it write (run/run.go, the
-		// ownLogin case). A home of the turn's own comes with H1.
-		for _, dir := range []string{cwd, os.Getenv("TMPDIR"), os.Getenv("XDG_CACHE_HOME")} {
+		// ownLogin case). Its agent's home is its config folder.
+		own := []string{cwd, os.Getenv("TMPDIR"), os.Getenv("XDG_CACHE_HOME")}
+		if os.Getenv("ABTEST_FAKE_PROBE_CONFIG") == "1" {
+			own = append(own, os.Getenv("CLAUDE_CONFIG_DIR"))
+		}
+		for _, dir := range own {
 			if dir != "" {
 				try("own", filepath.Join(dir, name))
 			}
