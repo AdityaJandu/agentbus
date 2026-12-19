@@ -1197,11 +1197,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// Where the tool keeps its models cache for this turn: the session's own
 	// home, or the real home of a turn on its tool's own login. Empty reads
 	// none after the turn (readModels).
-	modelsDir := ""
+	var modelsDir cfgPlace
 	if (e.cfg.Homes != "" && needsCleanHome) || t.ownLogin {
 		// The child runs in the turn's folder (cmd.Dir is set from it
 		// later, below), so a relative config folder is under it.
-		modelsDir = configDir(h.Info(), cmd.Env, t.folder)
+		modelsDir = configPlace(h.Info(), cmd.Env, t.folder)
 	}
 	// home_files go into a session's own home; a turn in the real home has
 	// the real files.
