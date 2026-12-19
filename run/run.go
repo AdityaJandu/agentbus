@@ -246,10 +246,11 @@ type Config struct {
 	// in review 2026-11-28: the shared temp folder let one turn rewrite the
 	// next one's). New makes it. Empty: the system's temp folder (tests).
 	WallFiles string
-	// ToolsFiles is the folder a turn with no wall keeps its tool server
-	// files in (harness.ToolsFiler, writeToolsFiles): in the runner's state,
-	// which every wall hides whole, because the files hold the turn's token.
-	// New makes it. Empty: such a turn does not start.
+	// ToolsFiles is the folder a turn with no wall keeps its own files in:
+	// its tool server files (harness.ToolsFiler) and its argument files
+	// (harness.ArgFiler), newToolsFolder. In the runner's state, which every
+	// wall hides whole, because the files hold the turn's token or its
+	// stand-in. New makes it. Empty: such a turn does not start.
 	ToolsFiles string
 	// WallEnv is the environment a walled turn's command line starts with,
 	// made from the turn's own (wall.Environ). Nil leaves it as it is.
@@ -1223,7 +1224,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	tools := h.Info().ToolServer && toolDec != gateway.Refuse && childTok != ""
 	var toolsName string
 	var toolsDir toolsFolder
-	// Where the turn's tool server files go (writeToolsFiles): a walled
+	// Where the turn's tool server files go (newToolsFolder): a walled
 	// turn's own temp folder, else the runner's ToolsFiles.
 	toolsAt := toolsPlace{base: e.cfg.ToolsFiles}
 	if tools {
@@ -1409,18 +1410,23 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// the turn's own for it (harness.ToolsFiler): in a wall, in the session's
 	// own temp folder, which every other turn's wall hides (wall.Spec.Hidden);
 	// with none, in the runner's ToolsFiles, which every wall hides whole.
-	// Never the person's folder or the copy, so no apply carries it.
+	// Never the person's folder or the copy, so no apply carries it. The
+	// same folder holds what an ArgFiler keeps off its command line (below).
+	// It goes when the turn ends, or now if the turn does not start.
+	defer func() {
+		if !started {
+			toolsDir.remove()
+		}
+	}()
 	if tf, ok := h.(harness.ToolsFiler); ok && tools && childTok != "" {
-		if toolsDir, err = writeToolsFiles(tf, spec, childTok, toolsAt); err != nil {
+		if toolsDir, err = newToolsFolder(toolsAt); err == nil {
+			spec.ToolsDir = toolsDir.path()
+			err = toolsDir.write(tf.ToolsFiles(spec, childTok))
+		}
+		if err != nil {
 			e.cfg.Logf("run.refused agent=%s reason=tools_files", t.harness)
 			return nil, refuse(http.StatusInternalServerError, "the turn's tool server config could not be written, so the turn did not start")
 		}
-		spec.ToolsDir = toolsDir.path()
-		defer func() {
-			if !started {
-				toolsDir.remove()
-			}
-		}()
 	}
 	// A setting the harness has no way to keep refuses the turn, before
 	// anything is stored (harness.Harness.Refuse).
@@ -1448,6 +1454,24 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// Fold any repeated --settings into one (Claude Code in Copy mode: the
 	// gateway env block from the wire and the sandbox-off block from Args).
 	all = harness.CombineSettings(h, all)
+	// What the harness keeps off its command line goes in files in the
+	// turn's own folder (harness.ArgFiler): on macOS any process of the same
+	// user reads another's arguments.
+	if af, ok := h.(harness.ArgFiler); ok {
+		var ferr error
+		if toolsDir.name == "" {
+			toolsDir, ferr = newToolsFolder(toolsAt)
+		}
+		if ferr == nil {
+			var files map[string][]byte
+			all, files = af.ArgFiles(all, toolsDir.path())
+			ferr = toolsDir.write(files)
+		}
+		if ferr != nil {
+			e.cfg.Logf("run.refused agent=%s reason=arg_files", t.harness)
+			return nil, refuse(http.StatusInternalServerError, "the turn's settings could not be written, so the turn did not start")
+		}
+	}
 	cmd.Args = append([]string{l.Path}, all...)
 	cmd.Dir = t.folder
 	// The harness starts inside the wall: the launcher runs it there, in the
@@ -1694,7 +1718,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
 		copied(e.cfg.OutputGrace)
-		e.keepOutput(t, all[:len(all)-1], code, ended, out)
+		// The prompt is the last argument, unless the harness reads it on
+		// stdin; the log never holds it.
+		logged := all
+		if _, onStdin := harness.StdinPrompt(h, spec); !onStdin && len(all) > 0 {
+			logged = all[:len(all)-1]
+		}
+		e.keepOutput(t, logged, code, ended, out)
 		unsettled := e.cfg.Settle != nil && !e.cfg.Settle(t.session, t.id)
 		e.cfg.Logf("%s.exit session=%s agent=%s turn=%s hold=%s exit=%d stopped=%t duration=%s", kind, t.session, t.harness, t.id, holdID,
 			code, stopped, ended.Sub(begun).Round(time.Millisecond))
@@ -2457,7 +2487,8 @@ func resumeElsewhere(clean, personal, nowOwn, lastOwn bool) bool {
 }
 
 // toolsFolder is a turn's own folder for its tool server files
-// (harness.ToolsFiler): name inside sub inside base, made and removed
+// (harness.ToolsFiler) and its argument files (harness.ArgFiler): name
+// inside sub inside base, made and removed
 // through an os.Root opened at sub by openSub, so no link a turn put on the
 // way is followed.
 type toolsFolder struct{ base, sub, name string }
@@ -2466,6 +2497,9 @@ func (f toolsFolder) path() string { return filepath.Join(f.base, f.sub, f.name)
 
 // remove takes the folder away, through openSub, never through a link.
 func (f toolsFolder) remove() {
+	if f.name == "" {
+		return
+	}
 	if r, err := openSub(f.base, f.sub, false); err == nil {
 		_ = r.RemoveAll(f.name)
 		r.Close()
@@ -2520,17 +2554,17 @@ func openSub(base, sub string, create bool) (*os.Root, error) {
 // a wall does not hide.
 type toolsPlace struct{ base, sub string }
 
-// writeToolsFiles makes a folder of the turn's own in at and writes h's tool
-// server files there (harness.ToolsFiler), each 0600 in folders of 0700. A
-// walled turn can write in its temp folder, and may have put a link there,
-// or put a link in its place, so every step goes through openSub: a link is
-// refused, never followed (review P1, 2026-12-06: a folder swapped for a
-// link to a project folder would have taken the file there; review P2,
-// 2026-12-18: a link to another session's temp folder beside it). On an
-// error nothing is left behind.
-func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key string, at toolsPlace) (toolsFolder, error) {
+// newToolsFolder makes a folder of the turn's own in at, 0700, for its tool
+// server files (harness.ToolsFiler) and its argument files
+// (harness.ArgFiler). A walled turn can write in its temp folder, and may
+// have put a link there, or put a link in its place, so every step goes
+// through openSub: a link is refused, never followed (review P1,
+// 2026-12-06: a folder swapped for a link to a project folder would have
+// taken the file there; review P2, 2026-12-18: a link to another session's
+// temp folder beside it).
+func newToolsFolder(at toolsPlace) (toolsFolder, error) {
 	if at.base == "" {
-		return toolsFolder{}, errors.New("no folder for the turn's tool server files")
+		return toolsFolder{}, errors.New("no folder for the turn's own files")
 	}
 	f := toolsFolder{base: at.base, sub: at.sub, name: "agentbus-tools-" + randomHex(8)}
 	r, err := openSub(f.base, f.sub, true)
@@ -2541,18 +2575,37 @@ func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key string, at toolsP
 	if err := r.Mkdir(f.name, 0o700); err != nil {
 		return toolsFolder{}, err
 	}
-	t.ToolsDir = f.path()
-	for name, b := range h.ToolsFiles(t, key) {
+	return f, nil
+}
+
+// write writes files into the folder (paths relative to it), each 0600 in
+// folders of 0700, through openSub. A file that is there already is
+// refused, never written through. On an error the folder is removed, so
+// nothing is left behind.
+func (f toolsFolder) write(files map[string][]byte) error {
+	r, err := openSub(f.base, f.sub, false)
+	if err != nil {
+		f.remove()
+		return err
+	}
+	defer r.Close()
+	for name, b := range files {
 		p := filepath.Join(f.name, filepath.FromSlash(name))
 		if err = r.MkdirAll(filepath.Dir(p), 0o700); err == nil {
-			err = r.WriteFile(p, b, 0o600)
+			var w *os.File
+			if w, err = r.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+				_, err = w.Write(b)
+				if cerr := w.Close(); err == nil {
+					err = cerr
+				}
+			}
 		}
 		if err != nil {
 			_ = r.RemoveAll(f.name)
-			return toolsFolder{}, err
+			return err
 		}
 	}
-	return f, nil
+	return nil
 }
 
 // recordRefused records the writes the wall in dir refused (Config.

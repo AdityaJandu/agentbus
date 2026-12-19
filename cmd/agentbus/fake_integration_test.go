@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -267,6 +268,10 @@ func fakeAgent() {
 		flags, msg := fakeOpencodeMessage(a)
 		os.Args = append(append([]string{os.Args[0]}, flags...), msg)
 	}
+	// Started as claude or codex: what they read from files and stdin goes
+	// back into the arguments, the prompt last (fakeReadArgs).
+	fakeArgv, fakeFiles = slices.Clone(os.Args[1:]), argFiles(os.Args[1:])
+	os.Args = append([]string{os.Args[0]}, fakeReadArgs(os.Args[1:])...)
 	// First, so a test that sees the report knows SIGTERM is already ignored.
 	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
@@ -707,7 +712,7 @@ func fakeAgent() {
 	if p := os.Getenv("ABTEST_FAKE_OUT"); p != "" {
 		cwd, _ := os.Getwd()
 		base, tok := fakeAPI()
-		b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Seen: seen, ToolsBase: base, ToolsToken: tok})
+		b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Argv: fakeArgv, Files: fakeFiles, Env: os.Environ(), Cwd: cwd, Seen: seen, ToolsBase: base, ToolsToken: tok})
 		os.WriteFile(p+".tmp", b, 0o600)
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
@@ -862,6 +867,62 @@ func fakeLinger(file string) *exec.Cmd {
 	return holder
 }
 
+// fakeArgv and fakeFiles are the fake agent's arguments as it was started,
+// and the content of the argument files they name (fakeReport).
+var (
+	fakeArgv  []string
+	fakeFiles map[string]string
+)
+
+// argFiles is the content of each argument that names a file in a turn's own
+// folder (harness.ArgFiler), by that argument.
+func argFiles(args []string) map[string]string {
+	files := map[string]string{}
+	for _, a := range args {
+		if !strings.Contains(a, "agentbus-tools-") || !filepath.IsAbs(a) {
+			continue
+		}
+		if b, err := os.ReadFile(a); err == nil {
+			files[a] = string(b)
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	return files
+}
+
+// fakeReadArgs is a with what claude and codex read from elsewhere put back:
+// claude's --settings, --mcp-config and --append-system-prompt-file read
+// from their files, and its prompt from stdin after "--"; codex's "-" read
+// from stdin. So every check below of the last argument, or of a
+// --settings value, reads them as before they left the command line.
+func fakeReadArgs(a []string) []string {
+	claude := slices.Contains(a, "-p") && slices.Contains(a, "--output-format") && !slices.Contains(a, "--")
+	codex := slices.Contains(a, "exec") && len(a) > 0 && a[len(a)-1] == "-"
+	switch {
+	case claude:
+		out := make([]string, 0, len(a)+2)
+		for i := 0; i < len(a); i++ {
+			s := a[i]
+			if (s == "--settings" || s == "--mcp-config" || s == "--append-system-prompt-file") && i+1 < len(a) {
+				if b, err := os.ReadFile(a[i+1]); err == nil {
+					out = append(out, strings.TrimSuffix(s, "-file"), string(b))
+					i++
+					continue
+				}
+			}
+			out = append(out, s)
+		}
+		in, _ := io.ReadAll(os.Stdin)
+		return append(out, "--", string(in))
+	case codex:
+		in, _ := io.ReadAll(os.Stdin)
+		return append(slices.Clone(a[:len(a)-1]), string(in))
+	}
+	return a
+}
+
 // fakeOpencodeMessage is opencode run's arguments a without its message, and
 // the message as opencode 2.1.1 reads it, seen 2026-12-09 with a real
 // opencode 2.1.1 against a local stub server (harness/opencode.go,
@@ -1005,8 +1066,15 @@ type fakeReport struct {
 	Cwd  string   `json:"cwd"`
 	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
 	// for a harness that reads it there (harness.StdinPrompter).
-	Stdin string   `json:"stdin,omitempty"`
-	Seen  []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
+	Stdin string `json:"stdin,omitempty"`
+	// Argv is the arguments as the agent was started with them, before it
+	// read its argument files and stdin into them (fakeReadArgs). Args is
+	// what it read, in the shape a check of the prompt or a setting expects.
+	Argv []string `json:"argv,omitempty"`
+	// Files is the content of each argument that names a file in the turn's
+	// own folder (harness.ArgFiler), by that argument.
+	Files map[string]string `json:"files,omitempty"`
+	Seen  []string          `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
 	// ToolsBase and ToolsToken are the service's address and the turn's
 	// token as its harness was handed them for its tool server (fakeAPI).
 	ToolsBase  string `json:"tools_base,omitempty"`
