@@ -127,6 +127,9 @@ type Config struct {
 	// Settings, and the token files a Connect kept before 0.6.11, which are
 	// listed but never read or removed (subscriptions.go). Nil: none here.
 	Subscriptions *credentials.Subscriptions
+	// Secrets is control's secret store (secrets.go): set, remove, list,
+	// never read. Nil: the secrets routes answer 404.
+	Secrets credentials.Store
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
@@ -441,7 +444,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 		// Named, not "*": the wildcard never covers Authorization.
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, If-None-Match")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

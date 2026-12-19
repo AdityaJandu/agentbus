@@ -744,12 +744,15 @@ func start(c config) (*service, error) {
 	subs := subscriptionStore(c.home)
 	if c.hasQueue() {
 		protect = append(protect, subscriptionsProtected(subs)...)
+		// The secret store's folder, whole: its names are an open set.
+		protect = append(protect, filepath.Join(c.home, secretsDir))
 	}
 	// A runner protects its own files in state/ (settings.Remote), and a
 	// folder it hides is a control's data folder beside it (up's built-in
 	// runner): its files and keys are protected too, for a turn with no wall.
 	for _, h := range c.hide {
 		protect = append(append(protect, settings.DataFiles(h)...), subscriptionsProtected(subscriptionStore(h))...)
+		protect = append(protect, filepath.Join(h, secretsDir))
 	}
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
@@ -1166,6 +1169,14 @@ func start(c config) (*service, error) {
 	if q != nil {
 		acfg.Subscriptions = subs
 		acfg.Models = modelSources(c, subs)
+		// Control's secret store: plain 0600 files in its data folder, each
+		// change recorded before it answers (api.RecordSecrets).
+		secrets := &credentials.Files{Dir: filepath.Join(c.home, secretsDir), Record: api.RecordSecrets(st, svcLog.Printf), Logf: svcLog.Printf}
+		// What a change cut short or failed to clean up left behind.
+		if secrets.Tidy() != nil {
+			svcLog.Printf("secrets.untidy")
+		}
+		acfg.Secrets = secrets
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -1997,6 +2008,10 @@ func wallError(err error) error {
 // subscriptionsDir is where control keeps connected subscriptions, in its
 // data folder.
 const subscriptionsDir = "subscriptions"
+
+// secretsDir is where control's secret store keeps each secret, one file
+// per name (credentials.Files), in its data folder.
+const secretsDir = "secrets"
 
 // wallFilesDir is where a runner makes each Copy turn's wall files, in its
 // data folder (engine.Config.WallFiles).

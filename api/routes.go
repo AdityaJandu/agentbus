@@ -33,8 +33,12 @@ type route struct {
 	// the heading on /docs and its entry in the side menu.
 	summary string
 	// doc is the description. Its first sentence says what the route does.
-	doc     string
-	query   []param
+	doc   string
+	query []param
+	// headers are the request headers the route reads, such as If-Match on
+	// a secret's write (secrets.go). A versioned route's If-Match is added
+	// by spec.go instead.
+	headers []param
 	body    any  // a zero value of the request body's type; nil for none
 	bodyOpt bool // the body is optional (an empty request is valid)
 	replies []reply
@@ -999,7 +1003,7 @@ var routes = slices.Concat([]route{
 			"Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), apiKeyRoutes, []route{modelsRoute})
+}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, apiKeyRoutes, []route{modelsRoute})
 
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.
@@ -1015,6 +1019,15 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 				return "", nil, false
 			}
 			id = got[i]
+		case w == "{kind}" || w == "{name}":
+			// The two parts of a secret's name (secrets.go).
+			if !secretPart.MatchString(got[i]) {
+				return "", nil, false
+			}
+			if vals == nil {
+				vals = map[string]string{}
+			}
+			vals[strings.Trim(w, "{}")] = got[i]
 		case w == "{call}" || w == "{n}" || w == "{message}":
 			if (w != "{n}" && !sessionID.MatchString(got[i])) || (w == "{n}" && !pieceNumber.MatchString(got[i])) {
 				return "", nil, false

@@ -180,6 +180,11 @@ const (
 	// KeyName). Never its value or its hash.
 	KeyCreated Kind = "key.created"
 	KeyRevoked Kind = "key.revoked"
+	// SecretSet and SecretRemoved: a secret was set in, or removed from,
+	// control's secret store (Secret, SecretSource, SecretVersion, By).
+	// Never its value.
+	SecretSet     Kind = "secret.set"
+	SecretRemoved Kind = "secret.removed"
 
 	// TurnChanged: control's record of what a turn changed in its copy,
 	// stored when control accepts the turn job's finish. A Direct turn (in
@@ -358,6 +363,8 @@ var Kinds = []KindInfo{
 	{SettingsChanged, "The settings changed, through the API or by the one-time import of the settings files: setting is permissions, instructions or agents; keys names what changed (a policy key such as limits.max_cost_usd_per_tree, text for the instructions, an agent id or id.field such as a_1234.model); settings_version is the settings version the change made. On an import, file is the file the setting came from. A build that changed a default writes the old value into the person's policy on its first start: a change of permissions with no file, whose keys are those defaults. Names only: never a value, so never a secret. The change and this event are stored together: the settings database keeps the event until the record has it. No session.", []string{"setting", "settings_version"}},
 	{SignInCodeMade, "A new one-time sign-in link for the cockpit was made through the API (POST /api/v0/signin/codes with an API key), or through agentbus open's socket in the data folder, which needs no key. The code is never in the record. No session.", nil},
 	{KeyCreated, "An API key was made: by POST /api/v0/keys, with a key or by a Direct agent's turn (by says which), by the cockpit's sign-in (POST /api/v0/signin), or as the person's first key at setup or upgrade. key_id and key_name name it. Its value and its hash are never in the record. No session.", []string{"key_id", "key_name"}},
+	{SecretSet, "A secret was set in control's secret store (PUT /api/v0/secrets/{kind}/{name}), in place of any set before: secret is its name, such as model/anthropic, secret_source the store that keeps it (control), secret_version the version the set made, and by who set it: the person (through a key, named) or a Direct agent's turn. Its value is never in the record. Stored before the set answers; a set whose event cannot be stored is undone. No session.", []string{"secret", "secret_source", "secret_version"}},
+	{SecretRemoved, "A secret was removed from control's secret store (DELETE /api/v0/secrets/{kind}/{name}): secret is its name, secret_source the store that kept it, and by who removed it. A remove of a name with nothing kept stores none. Stored before the remove answers; a remove whose event cannot be stored is undone. No session.", []string{"secret", "secret_source"}},
 	{KeyRevoked, "An API key was revoked (DELETE /api/v0/keys/{id}, or a sign-in past the cockpit's ten): key_id and key_name name it, and by who revoked it. It works no more. No session.", []string{"key_id", "key_name"}},
 	{TurnChanged, "What the turn changed in its session's copy, from its start to its end. Stored by control once it accepts the turn's end, at most once per turn: changes holds the changed files (path, change, size, sha256 at the end, sha256_before at the start) and, for small text files, each one's unified diff (at most 1 MiB for the whole turn; diffs_cut says some were left out) and content. A binary file has its path, size and hashes only. The file list can be cut: truncated says it is not complete, because files were left out (past 1,000, or when the whole was too large to send; count still counts them) or because the copy held more files than a checkpoint keeps (then count misses some too). GET /api/v0/turns/{id}/changes lists it, and /diff summarises it. Absent for a turn that ran in no folder; for a turn in a direct workspace (sandbox false), whose changes went straight into the person's folder and AgentBus keeps no record of them; and for turns from before 0.5, whose changes are in their job. A direct turn from before 0.6.5 may still have one. From 0.6.6 changeset and checkpoint name what an apply up to the turn writes; changes is absent when the turn's end sent no file list.", []string{"session", "turn"}},
 	{TurnApplied, "An apply of the session's turns to the person's folder ended (POST /api/v0/turns/{id}/apply): turn is the turn asked for, and applied holds every turn whose changes it carried, who asked (by: the person or an agent, never a token), the result (applied, refused or failed), the files written or removed, and on a refusal the files that refused it, each with why. Stored once per apply. Pre-workspace records only; the workspace reader reads it as an apply of the turn's workspace. Show a refusal as a warning.", []string{"session", "turn", "applied"}},
@@ -575,15 +582,21 @@ type Event struct {
 	// from the turn's job (jobs/record.go). Never its value.
 	KeyID   string `json:"key_id,omitempty" doc:"On key.created and key.revoked: the API key's id (key_ and 16 hex digits). On a turn's events: the key the person started the turn's request with: the key of the person's own turn, carried to the turns it asked for, the results delivered back and the retries. Absent when no key was used, on a turn an agent asked for before 0.6.16, and before 0.6.15."`
 	KeyName string `json:"key_name,omitempty" doc:"On key.created and key.revoked: the API key's name. On a turn's events: the name of the key in key_id. Never its value."`
+	// Secret, SecretSource and SecretVersion, on secret.set and
+	// secret.removed: the secret's name, the store that keeps it and the
+	// version a set made. Never its value.
+	Secret        string `json:"secret,omitempty" doc:"On secret.set and secret.removed: the secret's name, kind/name, such as model/anthropic. Never its value."`
+	SecretSource  string `json:"secret_source,omitempty" doc:"On secret.set and secret.removed: the store that keeps the secret: control, its own store in its data folder."`
+	SecretVersion string `json:"secret_version,omitempty" doc:"On secret.set: the version the set made, as GET /api/v0/secrets lists it. Nothing of the value."`
 	// ModelSource, on turn.started: why the turn runs its model, bound by
 	// control from the turn's job (queue.ModelSourceOf).
 	ModelSource string `json:"model_source,omitempty" doc:"On turn.started: why the turn runs the model it does. request: the turn named it. agent: the saved agent's model. session: a retry keeps the model of the turn it continues. harness: none was named, so the harness's default ran, and model is absent. Absent before 0.6.16."`
 	// Policy, on a turn's events: the turn's own policy (policy.Policy's
 	// preset), bound by control from the turn's job, never a runner's word.
 	Policy string `json:"policy,omitempty" doc:"On a turn's events: the policy the turn ran under, direct, copy or sandbox, the same as its wall. Each turn has its own: an asked turn's may be narrower than its asker's. Absent before 0.6.16."`
-	// By, on key.created, key.revoked, settings.changed and a person's
-	// approval.decided: who did it.
-	By *By `json:"by,omitempty" doc:"On key.created and key.revoked: who made or revoked it: the person (through a key, named), a Direct agent's turn, or absent when AgentBus did (the first key, a sign-in past ten). On settings.changed: who changed the settings, absent for AgentBus's own changes (an import, an upgrade) and before 0.6.16. On approval.decided: who answered through the approvals API, absent when the gate or the runner ended it, and before 0.6.16."`
+	// By, on key.created, key.revoked, secret.set, secret.removed,
+	// settings.changed and a person's approval.decided: who did it.
+	By *By `json:"by,omitempty" doc:"On key.created and key.revoked: who made or revoked it: the person (through a key, named), a Direct agent's turn, or absent when AgentBus did (the first key, a sign-in past ten). On secret.set and secret.removed: who set or removed the secret. On settings.changed: who changed the settings, absent for AgentBus's own changes (an import, an upgrade) and before 0.6.16. On approval.decided: who answered through the approvals API, absent when the gate or the runner ended it, and before 0.6.16."`
 	// Setting, Keys and File, only on settings.changed: which setting
 	// changed, the names of what changed, and on an import the file it came
 	// from. Never a value.

@@ -71,6 +71,10 @@ func rememberable(v string) bool {
 	return true
 }
 
+// Rememberable says v would be remembered: a store that keeps a credential
+// refuses one that is not, so every value it keeps can be hidden.
+func Rememberable(v string) bool { return rememberable(v) }
+
 // Remember adds each of vals: an exact credential. One that is not
 // rememberable is ignored.
 func (s *Set) Remember(vals ...string) { s.add(false, vals) }
