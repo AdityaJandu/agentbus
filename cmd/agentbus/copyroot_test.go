@@ -85,6 +85,10 @@ var copyAllowed = []string{
 	// own top when a fork is built from it.
 	"isolation/copy.go copyTree os.Mkdir",
 	"isolation/copy.go copyTree os.OpenRoot",
+	// What is copied, looked at by its own name only: an Lstat follows no
+	// link at the name, and anything but a folder there is refused; the
+	// root then opened is checked to be the folder looked at (os.SameFile).
+	"isolation/copy.go copyTree os.Lstat",
 	"isolation/nestedgit.go leaveOutNestedGit os.OpenRoot",
 	// The disk of a copy's top and of its staging folder; the top's own
 	// folder is the runner's, which no turn can swap.

@@ -522,6 +522,18 @@ func writeBase(s *Space, files *workspace.Snapshot) error {
 // its own (workspace.OpenIn): src may be a copy a turn writes while it is
 // read, and a folder it swaps for a link is never followed out of it.
 func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
+	// src itself is never followed, and a link there is no folder to copy:
+	// an os.Root opened on it would open its target (a git store's objects
+	// folder moved to another disk would be copied whole and pass as a store
+	// of its own; a person's folder named through a link would be read
+	// through it). Callers resolve the folder they mean first.
+	at, err := os.Lstat(src)
+	if err != nil {
+		return "", nil, err
+	}
+	if !at.IsDir() {
+		return "", nil, errNotRead
+	}
 	rt, err := os.OpenRoot(src)
 	if err != nil {
 		return "", nil, err
@@ -530,6 +542,11 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 	top, err := rt.Stat(".")
 	if err != nil {
 		return "", nil, err
+	}
+	// The folder the root opened is the one looked at, not a link put there
+	// since.
+	if !os.SameFile(at, top) {
+		return "", nil, errNotRead
 	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err

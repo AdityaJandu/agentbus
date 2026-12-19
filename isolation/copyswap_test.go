@@ -2,6 +2,7 @@ package isolation
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -281,6 +282,54 @@ func TestCheckpointFailsOnAnUnreadableFolder(t *testing.T) {
 			if got := changesetNames(t, s, "t1"); !slices.Contains(got, "d/f.txt") {
 				t.Fatalf("the checkpoint's changes %v lack d/f.txt", got)
 			}
+		})
+	}
+}
+
+// A link at the top of what is copied file by file is refused, never
+// followed: a git store whose objects folder is a link gives no repo, and
+// nothing is read through the link (CI on Linux, 2026-12-18: copyTree opened
+// the link's target and copied the store whole). Callers resolve the
+// folder they mean first (Copy's and the overlay's Open).
+func TestCopyTreeRefusesALinkAtItsTop(t *testing.T) {
+	moved := t.TempDir()
+	fixture(t, moved, map[string]string{"pack/p.pack": "p"})
+	src := filepath.Join(t.TempDir(), "objects")
+	if err := os.Symlink(moved, src); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "objects")
+	if _, _, err := copyTree(context.Background(), src, dst); err == nil {
+		t.Fatal("a link at the top was copied")
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the refused copy left something at its top: %v", err)
+	}
+}
+
+// A folder named through a link is copied from its real path on every
+// backend, the overlay too: the copy's top is a folder, never a link to the
+// person's, and the person's .git, top and nested, is left as it was (Fable
+// review, 2026-12-18: the overlay's lower layer became a link to the folder,
+// and the copy's own repo was built in the person's).
+func TestLinkedFolderLeavesThePersonsGit(t *testing.T) {
+	for _, name := range openBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			real := t.TempDir()
+			fixture(t, real, map[string]string{"code": "c", "sub/s.txt": "s"})
+			gitInit(t, filepath.Join(real, "sub"))
+			gitInit(t, real)
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(real, link); err != nil {
+				t.Fatal(err)
+			}
+			before := stateUnder(t, real)
+			_, s := open(t, name, link)
+			if fi, err := os.Lstat(s.Dir); err != nil || !fi.IsDir() {
+				t.Fatalf("the copy's top is not a folder: %v", err)
+			}
+			fixture(t, s.Dir, map[string]string{"code": "copy"})
+			sameTree(t, "the person's folder", real, before)
 		})
 	}
 }

@@ -102,8 +102,16 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 		return nil, err
 	}
 	rootMode := fs.FileMode(0o755)
+	// The folder's real path, as the copy backend takes it: a folder named
+	// through a link is copied, never the link, which would make the lower
+	// layer a way into the person's folder.
+	source := ""
 	if r.Snapshot == nil {
-		rootInfo, err := os.Stat(r.Folder)
+		var err error
+		if source, err = filepath.EvalSymlinks(filepath.Clean(r.Folder)); err != nil {
+			return nil, &Refusal{"the folder is not an existing directory"}
+		}
+		rootInfo, err := os.Stat(source)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +128,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 		if err := lowerFromSnapshot(ctxOf(r), s, r.Snapshot); err != nil {
 			return fail(err)
 		}
-	} else if err := snapshot(ctxOf(r), s, filepath.Clean(r.Folder), s.readNow()); err != nil {
+	} else if err := snapshot(ctxOf(r), s, source, s.readNow()); err != nil {
 		return fail(err)
 	}
 	// The upper layer's own folder is the copy's top folder: it has the
