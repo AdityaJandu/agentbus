@@ -579,6 +579,16 @@ func runningDBWrites(fset *token.FileSet, f *ast.File) []string {
 				walk(m.Body, safe)
 				marks = marks[:keep]
 				return false
+			case *ast.DeferStmt:
+				// A deferred stop runs only when the function returns, so
+				// it ends nothing at the line it is written on. Its
+				// arguments and receiver are evaluated there, so they are
+				// read; a deferred func literal's marks go when it is left.
+				for _, a := range m.Call.Args {
+					walk(a, safe)
+				}
+				walk(m.Call.Fun, safe)
+				return false
 			case *ast.UnaryExpr:
 				if sel, ok := m.X.(*ast.SelectorExpr); ok && m.Op == token.ARROW && sel.Sel.Name == "done" {
 					marks = append(marks, mark{m.Pos(), false})
@@ -657,7 +667,8 @@ func readOnly(call *ast.CallExpr) bool {
 }
 
 // The check itself must see a write: an open after a start, and not one
-// before any start, after a stop, in whileStopped, or read-only.
+// before any start, after a stop, in whileStopped, or read-only. A
+// deferred stop or kill ends nothing before the function returns.
 func TestNoTestWritesARunningServicesDatabaseSeesAWrite(t *testing.T) {
 	t.Parallel()
 	src := `package main
@@ -675,6 +686,12 @@ func TestA(t *testing.T) {
 	x.stop()
 	queue.Open("after", nil, "")
 }
+func TestB(t *testing.T) {
+	x := startServer(t)
+	defer x.stop()
+	defer func() { x.kill() }()
+	queue.Open("running, its stop deferred", nil, "")
+}
 `
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "a_test.go", src, parser.SkipObjectResolution)
@@ -682,7 +699,7 @@ func TestA(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(runningDBWrites(fset, f), "; ")
-	if want := "a_test.go:9: queue.Open; a_test.go:12: queue.Open"; got != want {
+	if want := "a_test.go:9: queue.Open; a_test.go:12: queue.Open; a_test.go:20: queue.Open"; got != want {
 		t.Fatalf("found %q, want %q", got, want)
 	}
 }
