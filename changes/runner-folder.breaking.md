@@ -18,12 +18,15 @@
 
      ```sh
      mkdir -p -m 700 ~/.local/share/agentbus-runner/state
-     mv ~/.local/share/agentbus/folders.json \
+     mv -n ~/.local/share/agentbus/folders.json \
        ~/.local/share/agentbus/runner.json ~/.local/share/agentbus-runner/state/
      ```
 
      `agentbus up` refuses to start until you have, and prints the lines
-     with your own folders. On a machine that ran only a runner, move the
+     with your own folders. If both folders already hold these files and
+     they name different machines or sign-ins, it refuses without printing
+     any line: it names both sets, and you choose one and move the other
+     aside. On a machine that ran only a runner, move the
      same two files from its old folder the same way.
   4. Upgrade and start AgentBus.
   5. Remove the old folders. On the machine that runs `agentbus up` (use your
