@@ -2141,25 +2141,44 @@ func wallHome(name string) bool {
 
 // loginMissing is why a turn on its tool's own login, with HOME at home,
 // cannot start: the tool keeps its login only in the Keychain
-// (harness.Info.KeychainOnly) and none of its items is found from that home.
-// "" when the harness says no such thing, when an item is found, or when
-// the check gave no clear answer (Config.KeychainHas): then the tool's own
-// error says what happened. It asks only whether an item exists.
+// (harness.Info.KeychainOnly), and either none of its items is found from
+// that home, or the home lacks a file without which the tool never looks
+// there (harness.Info.KeychainNeeds). "" when the harness says no such
+// thing, when it is logged in so, or when the Keychain check gave no clear
+// answer (Config.KeychainHas; always so off macOS): then the tool's own
+// error says what happened. It asks only whether an item and each file
+// exist, never what they hold.
 func (e *Engine) loginMissing(info harness.Info, home string) string {
 	if !info.KeychainOnly || len(info.Keychain) == 0 || e.cfg.KeychainHas == nil {
 		return ""
 	}
+	in := false
 	for _, item := range info.Keychain {
 		found, known := e.cfg.KeychainHas(home, item)
-		if found || !known {
+		if !known {
 			return ""
 		}
+		if found {
+			in = true
+			break
+		}
+	}
+	// A file of KeychainNeeds is a link to the person's own (HomeLinks):
+	// Stat follows it, so a link to a file the person no longer has reads
+	// as missing.
+	for _, f := range info.KeychainNeeds {
+		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+			in = false
+		}
+	}
+	if in {
+		return ""
 	}
 	how := "Log in to " + info.Label + " on this machine"
 	if info.LoginCommand != "" {
 		how = "Run `" + info.LoginCommand + "` on this machine"
 	}
-	return info.Label + " isn't logged in on this machine: its login is not in the macOS Keychain, so the turn did not start. " +
+	return info.Label + " isn't logged in on this machine, so the turn did not start. " +
 		how + ", or give this agent a key."
 }
 
