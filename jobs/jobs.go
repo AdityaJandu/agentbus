@@ -113,6 +113,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -333,6 +334,17 @@ func New(cfg Config) (*Server, error) {
 		cfg.Queue.ReadReplyWith(func(session, turn string) (string, error) {
 			_, reply, _, err := rec.TurnText(session, turn)
 			return reply, err
+		})
+		// How long a turn ran is the record's, from its start to its end, as
+		// GET /api/v0/turns/{id} shows them: the queue reads it there for a
+		// command line's delivered result.
+		cfg.Queue.ReadSpanWith(func(session, turn string) (time.Time, time.Time, bool, error) {
+			list, err := rec.Turns(store.TurnQuery{Session: session, Turn: turn, Limit: 1})
+			if err != nil || len(list.Turns) == 0 || list.Turns[0].Ended == nil {
+				return time.Time{}, time.Time{}, false, err
+			}
+			t := list.Turns[0]
+			return t.Started, *t.Ended, true, nil
 		})
 		// What is applied and what is appliable is the record's: the queue
 		// reads it there, never from its own job rows.

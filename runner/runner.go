@@ -2502,7 +2502,6 @@ func (r *Runner) follow(ctx context.Context, at *attempt, turn *run.Turn) {
 	agentEnded := at.agentEnded
 	quit, cancelCh := ctx.Done(), (<-chan struct{})(at.cancel)
 	cancelled, shutdown, timedOut := false, false, false
-	began := time.Now()
 	var limit <-chan time.Time // the turn's time limit, when it has one
 	if s := at.job.Spec.TimeLimit; s > 0 && r.cfg.LimitAfter != nil {
 		limit = r.cfg.LimitAfter(time.Duration(s) * time.Second)
@@ -2577,13 +2576,15 @@ wait:
 		t := list.Turns[0]
 		res.State, res.Error, res.ModelCalls, res.CostUSD = t.State, t.Error, t.ModelCalls, t.CostUSD
 	}
-	// A harness with no model: its result is its output's end, its exit code
-	// and how long it ran, as a command's was. A turn stopped by its time
-	// limit says so.
+	// A harness with no model: its result is its output's end and its exit
+	// code, as a command's was. How long it ran is the record's, from the
+	// turn's start to its end (queue.SpanReader), never this attempt's clock,
+	// which misses the attempts before it. A turn stopped by its time limit
+	// says so.
 	noModel := false
 	if h, ok := harness.Get(at.job.Spec.Harness); ok && h.Info().NoModel {
 		noModel = true
-		res.Output, res.OutputBytes, res.DurationMS = end.Output, end.OutputBytes, time.Since(began).Milliseconds()
+		res.Output, res.OutputBytes = end.Output, end.OutputBytes
 		// Its error line is its own stderr, already at the end of its output.
 		res.Error = ""
 	}
