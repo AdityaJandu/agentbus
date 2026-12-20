@@ -143,7 +143,7 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 				r.probeMu.Lock()
 				r.walled = &w
 				r.probeMu.Unlock()
-				r.beat(ctx, false)
+				r.beat(ctx)
 			})
 		}()
 	}
@@ -163,8 +163,15 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
 		r.probeMu.Lock()
 		r.probed = hs
+		r.probes++
 		r.probeMu.Unlock()
-		r.beat(ctx, true)
+		if r.cfg.ProbeHold != "" {
+			r.cfg.Logf("test.probe_hold")
+			holdUntil(ctx, r.cfg.ProbeHold)
+		}
+		// Another beat may have taken this probe to control already: this
+		// one then sends only a report that changed (beat).
+		r.beat(ctx)
 	})
 }
 
@@ -346,22 +353,34 @@ func (r *Runner) probeNow() {
 }
 
 // beat sends the runner's heartbeat now, with its last probes: after each
-// probe (probe true), and from the wall loop or a folder job that registered
-// a folder, so GET /api/v0/folders lists it before the job ends without
-// waiting for a probe. Those send only a report that changed: a beat with
-// nothing new says the CLI rows are fresh, which only the probe loop knows,
-// and only its beats are marked probed, so control reads the rows' age from
-// them alone (found in review 2026-12-02: a wall report every 5 intervals
-// made a stuck probe's rows read fresh again).
+// probe, and from the wall loop or a folder job that registered a folder, so
+// GET /api/v0/folders lists it before the job ends without waiting for a
+// probe.
+//
+// The beat that first carries a CLI probe's rows to control is marked
+// probed, whichever loop sends it, and no other is: control stamps the
+// report reported on it, and reads the rows' age from such beats alone, so a
+// stuck probe's rows go stale whatever else is sent (found in review
+// 2026-12-02: a wall report every 5 intervals made them read fresh again).
+// One owner of "this probe reached control" (probes against sentProbe, read
+// under beatMu) makes a probe's rows land once: before it, the probe loop's
+// beat alone was marked probed, so a wall beat that came between a probe and
+// that beat sent its rows unprobed (control held rows with no reported_at,
+// and recorded runner.reported), and the probe loop's beat then stamped the
+// same report reported (a second runner.reported; found in review
+// 2026-12-20). A beat with no probe to carry sends only a report that
+// changed: one with nothing new would say the rows are fresh.
+//
 // One beat at a time, each read while it is sent, and each full report a
 // newer generation than the last: control keeps the newest, so a folder
 // that left the report (folders.List) does not come back from an older one.
-func (r *Runner) beat(ctx context.Context, probe bool) bool {
+func (r *Runner) beat(ctx context.Context) bool {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
-	hs, walled := r.probed, r.walled
+	hs, walled, probes := r.probed, r.walled, r.probes
 	r.probeMu.Unlock()
+	probe := probes != r.sentProbe
 	c := r.caps(hs, walled)
 	key, _ := json.Marshal(c)
 	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
@@ -397,6 +416,7 @@ func (r *Runner) beat(ctx context.Context, probe bool) bool {
 				r.probeNow()
 			}
 			if !rep.Report || full {
+				r.sentProbe = probes
 				return true
 			}
 			r.ask, full = true, true

@@ -248,6 +248,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// before its start until a file of its own is there, so it can stop
 	// control in between.
 	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
+	// Env only, like the start hold: a cross-process test holds a runner's
+	// beat after each CLI probe, so another beat comes in between.
+	c.probeHold = getenv("AGENTBUS_TEST_PROBE_HOLD")
 	// Env only, like the start hold: a cross-process test serves its own
 	// fixture packages, as a source build carries no built-ins.
 	c.testPackages = getenv("AGENTBUS_TEST_PACKAGES")
@@ -454,6 +457,9 @@ type config struct {
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
 	startHold string
+	// probeHold, test only (AGENTBUS_TEST_PROBE_HOLD): a runner holds the
+	// beat after each CLI probe until something is at this path.
+	probeHold string
 	// holdCopy, test only (AGENTBUS_TEST_HOLD_COPY=1): a runner's copy made
 	// file by file waits after its first file until it is stopped.
 	holdCopy bool
@@ -1714,7 +1720,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			return w
 		},
 		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
-		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
+		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {

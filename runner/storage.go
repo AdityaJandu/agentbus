@@ -155,7 +155,7 @@ func (r *Runner) storageLoop(ctx context.Context) {
 		r.probeMu.Lock()
 		r.storage = rep
 		r.probeMu.Unlock()
-		r.beat(ctx, false)
+		r.beat(ctx)
 	})
 }
 

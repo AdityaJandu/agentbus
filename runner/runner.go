@@ -137,6 +137,12 @@ type Config struct {
 	// something is at this path, or the runner stops
 	// (AGENTBUS_TEST_START_HOLD).
 	StartHold string
+	// ProbeHold, for tests only, holds each CLI probe's beat, after its rows
+	// are the runner's own and before the probe loop beats, until something
+	// is at this path, or the runner stops (AGENTBUS_TEST_PROBE_HOLD). The
+	// wall loop and the folder jobs beat in that moment as they would in a
+	// real race with the probe's beat.
+	ProbeHold string
 	// HoldCopy, for tests only (AGENTBUS_TEST_HOLD_COPY=1): a copy made file
 	// by file waits after its first file until its turn is stopped or this
 	// runner stops (isolation.Request.HoldCopy).
@@ -187,9 +193,11 @@ type Runner struct {
 	copies   map[ids.WorkspaceID][]*copyHolder
 	down     retry // the take loops' wait while control does not answer
 	// probed is the last probe's harnesses, under probeMu: every report
-	// sends it (caps.go).
+	// sends it (caps.go). probes counts the probes that set it, so a beat
+	// knows whether control has had the latest (sentProbe).
 	probeMu sync.Mutex
 	probed  []harness.Report
+	probes  int64
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
 	// storage is the last walk of the runner's folder, under probeMu: nil
@@ -200,12 +208,14 @@ type Runner struct {
 	// harness, account and window (stampPlans). Only the probe loop uses it.
 	plansRead map[planKey]harness.PlanReading
 	// The report's state, under beatMu (caps.go): gen is the report
-	// generation, sentKey the report control last took and sentAt when, and
-	// ask that control wants the whole report with the next beat.
-	gen     int64
-	sentKey string
-	sentAt  time.Time
-	ask     bool
+	// generation, sentKey the report control last took and sentAt when, ask
+	// that control wants the whole report with the next beat, and sentProbe
+	// the probe (probes) whose rows control last took in a beat.
+	gen       int64
+	sentKey   string
+	sentAt    time.Time
+	ask       bool
+	sentProbe int64
 	// probeEvery is the probe interval control gave, in nanoseconds; kick
 	// asks the probe loop to probe at once (probeNow).
 	probeEvery atomic.Int64
@@ -293,7 +303,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			// turn before its own wall probe, as a fresh enroll does (found in
 			// review 2026-12-02: a restart kept the old wall report, and a
 			// Copy turn taken at once failed with no probe yet).
-			if !r.beat(ctx, false) {
+			if !r.beat(ctx) {
 				return nil, errors.New("runner: control did not take this runner's first report")
 			}
 			return r, nil
@@ -1365,6 +1375,17 @@ func (at *attempt) takeCheckpoint(ask queue.CheckpointAsk, results chan<- queue.
 // checkpointFailed: the copy could not be recorded when control asked.
 const checkpointFailed = "the turn's copy could not be recorded"
 
+// holdUntil waits until something is at path, or ctx ends: a test hook's
+// hold (StartHold, ProbeHold), which the test lets go by writing the file.
+func holdUntil(ctx context.Context, path string) {
+	for {
+		if _, err := os.Lstat(path); err == nil || ctx.Err() != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at := &attempt{r: r, job: job, a: a, next: 1,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
@@ -1373,12 +1394,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		// take and its start, held open until the test lets it go, so it can
 		// stop control in it.
 		r.cfg.Logf("test.start_hold job=%s", job.ID)
-		for {
-			if _, err := os.Lstat(r.cfg.StartHold); err == nil || ctx.Err() != nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		holdUntil(ctx, r.cfg.StartHold)
 	}
 	// start is safe to send again: a lost reply is retried until control
 	// answers (lease.go). A stale answer means the job is no longer ours.
@@ -2587,7 +2603,7 @@ wait:
 	// may have just written it: control hears of it now, not at the next
 	// probe (run.Engine.Models).
 	if h, ok := harness.Get(at.job.Spec.Harness); ok && h.Info().ModelsCache != "" {
-		go r.beat(ctx, false)
+		go r.beat(ctx)
 	}
 	end := turn.Ended()
 	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: store.TurnFailed}

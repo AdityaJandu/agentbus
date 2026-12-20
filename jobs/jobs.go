@@ -699,9 +699,10 @@ type RunnerBeat struct {
 	// capabilities, and 0 for none (a restarted runner checking the
 	// identity it saved, before its first probe).
 	Generation int64 `json:"generation"`
-	// Probed says the beat follows a probe of the runner's CLIs that just
-	// ended. Only such a beat makes the report fresh (reported_at): a report
-	// the wall loop or a folder job sends replaces the report but leaves its
+	// Probed says the beat is the first to carry a probe of the runner's
+	// CLIs since it ended, whichever of the runner's loops sends it; each
+	// probe is carried probed once. Only such a beat makes the report fresh
+	// (reported_at): any other report replaces the report but leaves its
 	// age, so a stuck CLI probe goes stale whatever else is sent.
 	Probed       bool                `json:"probed,omitempty"`
 	Capabilities *queue.Capabilities `json:"capabilities,omitempty"`
