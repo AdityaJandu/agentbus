@@ -73,6 +73,9 @@ func setAskRule(t *testing.T, x *xproc) {
 // setAskEntries makes entries control's ask list.
 func setAskEntries(t *testing.T, x *xproc, entries ...string) {
 	t.Helper()
+	if entries == nil {
+		entries = []string{}
+	}
 	body, _ := json.Marshal(map[string]any{"ask": entries})
 	req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+x.tok)

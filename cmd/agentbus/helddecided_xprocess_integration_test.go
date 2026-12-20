@@ -22,6 +22,10 @@ package main
 // checks the decision event itself names its request's session and turn: so it
 // fails on a decision recorded on another turn however HeldTurns matches one
 // (12-20: each was shown failing by recording the decision on turn+"-other").
+// The decision is found by its approval id in the whole record, not in one
+// session's events (decisionOf, helddecided_test.go), so one recorded on
+// another session, or a second one anywhere, fails at once rather than leaving
+// the test waiting for an event that never reaches the request's session.
 //
 // Every turn here is a Sandbox turn, because only a Sandbox turn runs under
 // the person's permission rules (queue.RulesApply): a Copy or Direct turn runs
@@ -36,37 +40,21 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// approvalRow is one approval event of a session's record, where it was
-// recorded.
-type approvalRow struct {
-	Kind     string `json:"kind"`
-	Session  string `json:"session"`
-	Turn     string `json:"turn"`
-	Approval string `json:"approval"`
-	Text     string `json:"text"`
-}
-
-// approvalRows are the approval.requested and approval.decided events of a
-// session's record, oldest first.
-func (x *xproc) approvalRows(session string) []approvalRow {
+// approvalRows are the approval.requested and approval.decided events of
+// control's whole record, oldest first, read from it opened read-only beside
+// control, which holds it open.
+func (x *xproc) approvalRows() []approvalRow {
 	x.t.Helper()
-	code, b := x.get("/api/v0/sessions/" + session + "/events")
-	if code != 200 {
-		x.t.Fatalf("GET events: %d %s", code, b)
+	st, err := store.OpenReadOnly(filepath.Join(x.serverHome, "events.db"))
+	if err != nil {
+		x.t.Fatal(err)
 	}
-	var page struct {
-		Events []approvalRow `json:"events"`
+	defer st.Close()
+	evs, err := st.ApprovalEvents()
+	if err != nil {
+		x.t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, &page); err != nil {
-		x.t.Fatalf("events: %v: %s", err, b)
-	}
-	var out []approvalRow
-	for _, e := range page.Events {
-		if e.Kind == "approval.requested" || e.Kind == "approval.decided" {
-			out = append(out, e)
-		}
-	}
-	return out
+	return approvalRowsOf(evs)
 }
 
 // heldOnControl is store.HeldTurns of one turn, read from control's own
@@ -85,52 +73,52 @@ func (x *xproc) heldOnControl(session, turn string) map[string]bool {
 	return held
 }
 
-// waitRequested waits for turn's approval.requested in session's record and
+// waitRequested waits for turn's approval.requested in control's record and
 // for HeldTurns to hold the turn, and returns the request.
 func waitRequested(t *testing.T, x *xproc, session, turn string) approvalRow {
 	t.Helper()
-	var req approvalRow
-	waitFor(t, "the held call's approval.requested on control", func() bool {
-		for _, e := range x.approvalRows(session) {
-			if e.Kind == "approval.requested" {
-				req = e
-				return true
-			}
-		}
-		return false
-	})
-	if req.Session != session || req.Turn != turn || req.Approval == "" {
-		t.Fatalf("approval.requested %+v, want one of session %s, turn %s", req, session, turn)
-	}
+	req := waitRequest(t, x, session, turn)
 	if !x.heldOnControl(session, turn)[turn] {
 		t.Fatalf("HeldTurns misses turn %s while its call is held", turn)
 	}
 	return req
 }
 
-// checkDecidedOnRequest waits for req's approval.decided in the record, checks
-// it names req's session and turn and its text holds want, and that HeldTurns
-// no longer holds the turn.
+// waitRequest waits for turn's approval.requested anywhere in control's
+// record, and fails at once on one of another session or with no approval id.
+func waitRequest(t *testing.T, x *xproc, session, turn string) approvalRow {
+	t.Helper()
+	var req approvalRow
+	var err error
+	waitFor(t, "the held call's approval.requested on control", func() bool {
+		var found bool
+		req, found, err = requestOf(x.approvalRows(), session, turn)
+		return found
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+// checkDecidedOnRequest waits for req's approval.decided anywhere in control's
+// record, found by its approval id, checks it is the only one and names req's
+// session and turn, that its text holds want, and that HeldTurns no longer
+// holds the turn. A decision on another session or turn fails at once.
 func checkDecidedOnRequest(t *testing.T, x *xproc, req approvalRow, want string) {
 	t.Helper()
-	var dec []approvalRow
+	var dec approvalRow
+	var err error
 	waitFor(t, "approval.decided on control", func() bool {
-		dec = dec[:0]
-		for _, e := range x.approvalRows(req.Session) {
-			if e.Kind == "approval.decided" && e.Approval == req.Approval {
-				dec = append(dec, e)
-			}
-		}
-		return len(dec) > 0
+		var found bool
+		dec, found, err = decisionOf(x.approvalRows(), req)
+		return found
 	})
-	if len(dec) != 1 {
-		t.Fatalf("approval.decided %+v, want one", dec)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if d := dec[0]; d.Session != req.Session || d.Turn != req.Turn {
-		t.Fatalf("approval.decided recorded on session %q turn %q, want its request's, %q %q", d.Session, d.Turn, req.Session, req.Turn)
-	}
-	if !strings.Contains(dec[0].Text, want) {
-		t.Fatalf("approval.decided text %q, want %q in it", dec[0].Text, want)
+	if !strings.Contains(dec.Text, want) {
+		t.Fatalf("approval.decided text %q, want %q in it", dec.Text, want)
 	}
 	if held := x.heldOnControl(req.Session, req.Turn); held[req.Turn] {
 		t.Fatalf("HeldTurns still holds turn %s after its approval.decided: %v", req.Turn, held)
@@ -184,19 +172,7 @@ func TestXProcHeldClearsOnARunnersTimeout(t *testing.T) {
 	}
 	// The request is read from the record, which keeps it; HeldTurns is read
 	// only after the decision, as a loaded machine can let the hold pass unseen.
-	var req approvalRow
-	waitFor(t, "the held call's approval.requested on control", func() bool {
-		for _, e := range x.approvalRows(st.Session) {
-			if e.Kind == "approval.requested" {
-				req = e
-				return true
-			}
-		}
-		return false
-	})
-	if req.Session != st.Session || req.Turn != st.Turn {
-		t.Fatalf("approval.requested %+v, want one of turn %s", req, st.Turn)
-	}
+	req := waitRequest(t, x, st.Session, st.Turn)
 	checkDecidedOnRequest(t, x, req, "no one answered")
 }
 
@@ -217,9 +193,8 @@ func TestXProcHeldClearsOnAToolGateEnding(t *testing.T) {
 		t.Fatalf("save Lead: %d %s", code, raw)
 	}
 	setAskEntries(t, x, "ask_agent")
-	out := filepath.Join(t.TempDir(), "mcp-out")
 	call, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": lead.ID, "prompt": "do the work"}})
-	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=ask someone", "ABTEST_FAKE_MCP="+string(call), "ABTEST_FAKE_MCP_OUT="+out)
+	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=ask someone", "ABTEST_FAKE_MCP="+string(call))
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": lead.ID, "folder_ref": fs[0].Ref,
