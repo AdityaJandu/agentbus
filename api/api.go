@@ -695,10 +695,10 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // sessionStates is the state of each of sessions' latest turn, read now
 // for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index) and one of the
-// record's held calls (store.HeldTurns), never a read per row. Nothing is
-// kept: the turn owns its state, and a session shows it. Nil on a runner's
-// service, which has no queue.
+// job (queue.LatestTurns, by the jobs_session_latest index) and one of those
+// turns' held calls (store.HeldTurns), never a read per row nor of every
+// approval in the record. Nothing is kept: the turn owns its state, and a
+// session shows it. Nil on a runner's service, which has no queue.
 func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
 	if a.cfg.Queue == nil || len(sessions) == 0 {
 		return nil, nil
@@ -711,7 +711,11 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	if err != nil {
 		return nil, err
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	turns := make([]store.TurnRef, 0, len(latest))
+	for _, j := range latest {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	held, err := a.cfg.Store.HeldTurns(turns)
 	if err != nil {
 		return nil, err
 	}
