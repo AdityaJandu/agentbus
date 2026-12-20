@@ -217,8 +217,13 @@ const (
 // Control's register and heartbeat answers name its protocol, and a runner
 // removes nothing, and reads its own store as before, under a control that
 // names none or one below 15. Control still takes runners of 13 and 14: they
-// never call the two routes and keep their own stores.
-const ProtocolVersion = 15
+// never call the two routes and keep their own stores. 16: a report may carry
+// storage (queue.StorageReport), what the runner's own folder holds by kind
+// and the free space on its disk. A runner sends it only to a control whose
+// answers name 16 or more, so a runner of 16 under a control of 15 is not
+// refused for the key; control still takes runners of 13 to 15, which send
+// none.
+const ProtocolVersion = 16
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only

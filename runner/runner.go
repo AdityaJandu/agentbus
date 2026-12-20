@@ -118,6 +118,10 @@ type Config struct {
 	// build, so the next runner is the new one (cmd/agentbus/builtin.go).
 	Retire <-chan struct{}
 
+	// Storage is the runner's own folder, which it walks and reports by
+	// kind with its disk's free space (storage.go). Nil reports none.
+	Storage *Storage
+
 	// Finishes is the folder where a turn's end waits until control has it
 	// (pending.go). Empty keeps none.
 	Finishes string
@@ -188,6 +192,10 @@ type Runner struct {
 	probed  []harness.Report
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
+	// storage is the last walk of the runner's folder, under probeMu: nil
+	// before the first (storage.go). meter is that walk's state.
+	storage *queue.StorageReport
+	meter   meter
 	// plansRead is each plan reading the probe loop last stamped, by
 	// harness, account and window (stampPlans). Only the probe loop uses it.
 	plansRead map[planKey]harness.PlanReading
@@ -255,7 +263,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if cfg.Labels == nil {
 		cfg.Labels = []string{"agentbus"}
 	}
-	r := &Runner{cfg: cfg, kick: make(chan struct{}, 1),
+	r := &Runner{cfg: cfg, kick: make(chan struct{}, 1), meter: meter{kick: make(chan struct{}, 1)},
 		// Shorter than a lease, so one slow call cannot outlast it.
 		short: &http.Client{Timeout: 10 * time.Second, Transport: cfg.HTTP.Transport}}
 	// A saved identity is used again when the control plane still knows it.
@@ -504,6 +512,13 @@ func (r *Runner) Run(ctx context.Context) {
 		defer reports.Done()
 		r.sweepLoop(reportCtx)
 	}()
+	// The walk of the runner's own folder, for the report's storage
+	// (storage.go): at start, after each job, and once an interval.
+	reports.Add(1)
+	go func() {
+		defer reports.Done()
+		r.storageLoop(reportCtx)
+	}()
 	defer reports.Wait()
 	defer stopReports()
 	var wg sync.WaitGroup
@@ -700,6 +715,8 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 	status, err := call(context.WithoutCancel(ctx), r.short, r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)
+	// The report's storage shows the close (storage.go).
+	r.meter.jobEnded([]string{stateName, w.Session, w.Space})
 	if err == nil && (status == http.StatusNoContent || status == http.StatusNotFound) {
 		if r.cleaned == nil {
 			r.cleaned = map[string]bool{}
@@ -1395,6 +1412,11 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	}
 	at.mu.Unlock()
 	at.heardNotes(st.Notes)
+	// What the job may change in the runner's folder is measured on every
+	// walk while it runs, and once more after (storage.go).
+	touched := touchNames(job)
+	r.meter.jobBegan(touched)
+	defer r.meter.jobEnded(touched)
 	done := make(chan struct{})
 	defer close(done)
 	go at.heartbeats(ctx, done)
