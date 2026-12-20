@@ -13,6 +13,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -41,6 +42,19 @@ type upProc struct {
 	child *testchild.Child
 	mu    sync.Mutex
 	said  []string // its own lines, as it wrote them
+	// addr is where it listens, from its listening line: set before
+	// startUp returns.
+	addr string
+}
+
+// listens is where p listens, or "" for an up that never listened (p nil):
+// what a cleanup registered before startUp hands waitRunnerGone, which then
+// waits on the runner's lock alone.
+func (p *upProc) listens() string {
+	if p == nil {
+		return ""
+	}
+	return p.addr
 }
 
 // says tells whether up wrote a line holding text. Read it once up has
@@ -56,10 +70,14 @@ func (p *upProc) says(text string) bool {
 	return false
 }
 
-// startUp starts agentbus up from bin on addr and waits until it listens.
+// startUp starts agentbus up from bin and waits until it listens. addr is
+// "" for a first start, which listens on a port the kernel picks, or the
+// address an earlier up of the same data folder had (upProc.addr), so a
+// restart is where its runner and clients left it. Either way p.addr is
+// where it listens.
 func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) *upProc {
 	t.Helper()
-	cmd := exec.Command(bin, append([]string{"up", "-listen", addr}, args...)...)
+	cmd := exec.Command(bin, append([]string{"up", "-listen", cmp.Or(addr, anyPort)}, args...)...)
 	cmd.Env = withUpRunner(t, env)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -81,7 +99,12 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 			p.mu.Lock()
 			p.said = append(p.said, sc.Text())
 			p.mu.Unlock()
-			if reListening.MatchString(sc.Text()) {
+			if m := reListening.FindStringSubmatch(sc.Text()); m != nil {
+				p.mu.Lock()
+				if p.addr == "" {
+					p.addr = m[1]
+				}
+				p.mu.Unlock()
 				select {
 				case ready <- struct{}{}:
 				default:
@@ -101,6 +124,11 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 	case <-ready:
 	case <-p.done:
 		t.Fatalf("%s exited before it listened", tag)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if addr != "" && p.addr != addr {
+		t.Fatalf("%s listens on %s, want %s again", tag, p.addr, addr)
 	}
 	return p
 }
@@ -223,8 +251,8 @@ func runRestart(t *testing.T, rc restartCase) {
 		"ABTEST_FAKE_CALL_OUT="+callOut,
 		"ABTEST_FAKE_MARK="+ran,
 	)
-	addr := freeAddr(t)
-	up1 := startUp(t, bin, "up1", addr, env)
+	up1 := startUp(t, bin, "up1", "", env)
+	addr := up1.addr
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
 	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
@@ -386,13 +414,14 @@ func TestRestartUpNewBuild(t *testing.T) {
 // upFixture is one agentbus up's data folder and environment, the fake agent
 // on its PATH waiting for release.
 type upFixture struct {
+	// addr is "" until its first up listens, then where every up listens.
 	bin, home, addr, release string
 	env                      []string
 }
 
 func newUpFixture(t *testing.T, extra ...string) *upFixture {
 	t.Helper()
-	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir(), addr: freeAddr(t)}
+	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir()}
 	_, vendorURL := newVendor(t)
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.env = append(append(ownEnv(t).Environ(),
@@ -425,6 +454,7 @@ func (f *upFixture) up(t *testing.T, tag string, args ...string) (*upProc, *xpro
 func (f *upFixture) upEnv(t *testing.T, tag string, env []string, args ...string) (*upProc, *xproc) {
 	t.Helper()
 	p := startUp(t, f.bin, tag, f.addr, append(f.env[:len(f.env):len(f.env)], env...), args...)
+	f.addr = p.addr // a later up of this folder listens where this one did
 	return p, &xproc{t: t, bin: f.bin, serverHome: f.home, base: "http://" + f.addr, tok: readToken(t, f.home)}
 }
 

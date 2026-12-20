@@ -39,8 +39,8 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"ABTEST_FAKE_STDOUT=done",
 	)
-	addr := freeAddr(t)
-	up1 := startUp(t, bin, "up1", addr, env)
+	up1 := startUp(t, bin, "up1", "", env)
+	addr := up1.addr
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
 	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
