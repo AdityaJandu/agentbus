@@ -134,6 +134,9 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools"}, jobSide...)},
+		// clock, the one way product code reads the time, uses nothing of
+		// the module, so every package may use it.
+		{[]string{"clock"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -143,6 +146,12 @@ func TestPackageLayers(t *testing.T) {
 			for _, pkg := range pkgs {
 				for _, dep := range deps(t, pkg) {
 					for _, bad := range c.mayNotUse {
+						if bad == anything[0] {
+							if dep != module+"/"+top && !strings.HasPrefix(dep, module+"/"+top+"/") {
+								t.Errorf("%s uses %s", strings.TrimPrefix(pkg, module+"/"), strings.TrimPrefix(dep, module+"/"))
+							}
+							continue
+						}
 						if dep == module+"/"+bad || strings.HasPrefix(dep, module+"/"+bad+"/") {
 							t.Errorf("%s uses %s", strings.TrimPrefix(pkg, module+"/"), strings.TrimPrefix(dep, module+"/"))
 						}
@@ -152,6 +161,11 @@ func TestPackageLayers(t *testing.T) {
 		}
 	}
 }
+
+// anything, as a row's mayNotUse, is every package of the module outside
+// the row's own: a package that uses nothing of the module says so with it,
+// so a package added later is never missing from its list.
+var anything = []string{"*"}
 
 // controlPackages are the control side: they never touch a person's folder.
 var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models"}

@@ -39,6 +39,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -162,7 +163,7 @@ func (r *Runner) storageLoop(ctx context.Context) {
 // answers what it holds.
 func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 	s, m := r.cfg.Storage, &r.meter
-	began := time.Now()
+	began := clock.Now()
 	m.mu.Lock()
 	dirty, busy := m.dirty, maps.Clone(m.busy)
 	m.dirty = nil
@@ -309,7 +310,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		rep.Low = free < store.LowDiskBytes
 	}
 	if walked > 0 {
-		r.cfg.Logf("runner.storage walked=%d files=%d took=%s bytes=%d", walked, files, time.Since(began).Round(time.Millisecond), total)
+		r.cfg.Logf("runner.storage walked=%d files=%d took=%s bytes=%d", walked, files, clock.Since(began).Round(time.Millisecond), total)
 	}
 	return rep
 }

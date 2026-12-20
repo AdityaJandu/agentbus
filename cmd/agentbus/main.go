@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/cockpit"
 
 	"github.com/staysup/agentbus/adapter"
@@ -709,7 +710,7 @@ type service struct {
 func start(c config) (*service, error) {
 	// Each step of the start is timed, and logged once the log opens
 	// (startClock): fixed names, milliseconds only.
-	clk := newStartClock(time.Now)
+	clk := newStartClock(clock.Now)
 	c.listen = withPort(c.listen)
 	loopback, err := checkListen(c.listen)
 	if err != nil {
@@ -1470,9 +1471,9 @@ func start(c config) (*service, error) {
 		// 41,000 events); made now, the cockpit's first list after a start
 		// reads from it like every later one (store/snapshotfold.go).
 		go func() {
-			t := time.Now()
+			t := clock.Now()
 			if _, err := st.Snapshot(); err == nil {
-				svcLog.Printf("startup.first_fold ms=%d", time.Since(t).Milliseconds())
+				svcLog.Printf("startup.first_fold ms=%d", clock.Since(t).Milliseconds())
 			}
 		}()
 		// A delivered result names the saved agent that did the work.

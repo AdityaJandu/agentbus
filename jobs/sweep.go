@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -158,13 +159,13 @@ func (s *Sweeper) Run(ctx context.Context) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		start := time.Now()
+		start := clock.Now()
 		kept, removed, err := s.Once(ctx)
 		if s.Logf != nil {
 			if err != nil {
 				s.Logf("blobs.sweep.error")
 			} else if removed > 0 {
-				s.Logf("blobs.sweep kept=%d removed=%d took=%s", kept, removed, time.Since(start).Round(time.Millisecond))
+				s.Logf("blobs.sweep kept=%d removed=%d took=%s", kept, removed, clock.Since(start).Round(time.Millisecond))
 			}
 		}
 		select {
