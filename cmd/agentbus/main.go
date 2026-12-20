@@ -1138,7 +1138,7 @@ func start(c config) (*service, error) {
 			return []string{c.work}, append([]string{c.home}, c.hide...)
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -2050,6 +2050,10 @@ const wallFilesDir = "walls"
 // with no wall, in its state folder, which every wall hides whole
 // (engine.Config.ToolsFiles).
 const toolsFilesDir = "tools"
+
+// treesDir is where a runner saves each turn's and command's process tree
+// (run.Config.TreeDir), so a restarted runner still finds what they left.
+const treesDir = "trees"
 
 // homesMadeDir is where, in its state folder, the runner records each
 // session's home it made (run.Config.HomesMade), and in its agents folder

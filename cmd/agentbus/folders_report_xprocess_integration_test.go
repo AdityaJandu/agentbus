@@ -38,7 +38,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 	}
 	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
 	addr := freeAddr(t)
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	startUp(t, bin, "up", addr, env)
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
 	t.Cleanup(func() {

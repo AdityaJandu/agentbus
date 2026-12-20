@@ -252,6 +252,11 @@ type Config struct {
 	// in review 2026-11-28: the shared temp folder let one turn rewrite the
 	// next one's). New makes it. Empty: the system's temp folder (tests).
 	WallFiles string
+	// TreeDir is the folder each turn's process tree is saved in, and a
+	// command's the runner runs (treefile.go): in the runner's state, which
+	// every wall hides whole, so no turn writes a file that names another
+	// process. New makes it. Empty saves none.
+	TreeDir string
 	// ToolsFiles is the folder a turn with no wall keeps its own files in:
 	// its tool server files (harness.ToolsFiler) and its argument files
 	// (harness.ArgFiler), newToolsFolder. In the runner's state, which every
@@ -325,7 +330,7 @@ func New(cfg Config) (*Engine, error) {
 	// still runs one turn at a time (runs.take).
 	// Made before any wall is built, so every wall denies them as it denies
 	// the rest of the data folder.
-	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles} {
+	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles, cfg.TreeDir} {
 		if d == "" {
 			continue
 		}
@@ -1747,7 +1752,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// A process in a session of its own is found only through its parent,
 	// so the log says when the tree took one in: a stop from then on ends it.
 	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
-	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined)
+	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined, func(root int, start int64) *treeFile {
+		return newTreeFile(e.cfg.TreeDir, t.id, t.workspace, root, start)
+	})
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
@@ -1798,6 +1805,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if st := stopTagged(t.id, grace); st.Signalled > 0 {
 			e.cfg.Logf("run.sweep session=%s turn=%s stopped=%d left=%d", t.session, t.id, st.Signalled, st.Left)
 		}
+		tree.forget()
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
 		copied(e.cfg.OutputGrace)

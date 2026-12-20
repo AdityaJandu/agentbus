@@ -49,7 +49,7 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	)
 	addr := freeAddr(t)
 	// Cleanups run last first: up stops (startUp's), then its runner leaves.
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	startUp(t, bin, "up", addr, env)
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
 	t.Cleanup(func() {

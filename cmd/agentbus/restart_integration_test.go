@@ -20,12 +20,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctest"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -152,10 +156,44 @@ func withUpRunner(t *testing.T, env []string) []string {
 }
 
 // waitRunnerGone waits for up's built-in runner to leave, as it does once up
-// is stopped and it runs nothing.
-func waitRunnerGone(t *testing.T, home string) {
+// is stopped and it runs nothing, and for every runner up started to have
+// ended. A free lock alone does not say it: a runner up started just before
+// it stopped takes the lock only as it starts, and then makes its folders in
+// a data folder the test has begun to remove ("directory not empty",
+// TestRestartUpNewOptions, 2026-12-19; most runs before this left such a
+// folder behind, after the cleanup). Up logs each runner it starts
+// (runner.spawned pid=N); a pid is waited on while it is still a runner of
+// this test's up: in runner mode, serving control at addr, whatever build
+// started it (TestRestartUpNewBuild's runs from a copy). A pid another
+// process took after the runner ended, another test's runner included, has
+// another command line and is not waited on (Codex review, 2026-12-20).
+func waitRunnerGone(t *testing.T, home, addr string) {
 	t.Helper()
-	waitFor(t, "the built-in runner leaves", func() bool { return !held(runnerLock(home)) })
+	waitFor(t, "the built-in runner leaves", func() bool {
+		if held(runnerLock(home)) {
+			return false
+		}
+		b, _ := os.ReadFile(logOf(home, "service.log"))
+		for _, m := range reSpawned.FindAllStringSubmatch(string(b), -1) {
+			pid, _ := strconv.Atoi(m[1])
+			if args, ok := proctest.Args(pid); ok && runnerOf(args, addr) && alive(pid) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+var reSpawned = regexp.MustCompile(`runner\.spawned pid=(\d+)`)
+
+// runnerOf says a command line is a runner up started for control at addr:
+// `agentbus runner -server http://<addr> ...` (spawnRunner).
+func runnerOf(args []string, addr string) bool {
+	if len(args) < 2 || args[1] != modeRunner {
+		return false
+	}
+	i := slices.Index(args, "-server")
+	return i > 0 && i+1 < len(args) && args[i+1] == "http://"+addr
 }
 
 type restartCase struct {
@@ -188,7 +226,7 @@ func runRestart(t *testing.T, rc restartCase) {
 	addr := freeAddr(t)
 	up1 := startUp(t, bin, "up1", addr, env)
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
@@ -366,7 +404,7 @@ func newUpFixture(t *testing.T, extra ...string) *upFixture {
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
 		"ABTEST_FAKE_WAIT="+f.release,
 		"ABTEST_FAKE_STDOUT=done"), extra...)
-	t.Cleanup(func() { waitRunnerGone(t, f.home) })
+	t.Cleanup(func() { waitRunnerGone(t, f.home, f.addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, n := range []string{"service.log", "runner.log", "runner.out"} {
@@ -629,5 +667,27 @@ func TestRestartUpNewOptions(t *testing.T) {
 	})
 	if b, _ := os.ReadFile(filepath.Join(upRunnerState(f.home), buildFile)); !strings.HasSuffix(string(b), "+replay=false") {
 		t.Fatalf("the build up wants: %q", b)
+	}
+}
+
+// runnerOf tells a runner of this test's up from one of another test's, and
+// from any other program that took its pid.
+func TestRunnerOf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"/a/agentbus", "runner", "-server", "http://127.0.0.1:5000", "-replay=false"}, true},
+		{[]string{"/b/agentbus", "runner", "-server", "http://127.0.0.1:5000"}, true}, // another build
+		{[]string{"/a/agentbus", "runner", "-server", "http://127.0.0.1:5001"}, false},
+		{[]string{"/a/agentbus", "up", "-server", "http://127.0.0.1:5000"}, false},
+		{[]string{"/a/agentbus", "runner", "-server"}, false},
+		{[]string{"cat", "-u", "-"}, false},
+		{nil, false},
+	} {
+		if got := runnerOf(tc.args, "127.0.0.1:5000"); got != tc.want {
+			t.Errorf("runnerOf(%q) = %v, want %v", tc.args, got, tc.want)
+		}
 	}
 }
