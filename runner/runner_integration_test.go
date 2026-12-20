@@ -552,7 +552,7 @@ func TestCopySession(t *testing.T) {
 		m["test.log"].Change != "added" || res.Changes.From != isolation.Base || res.Changes.To != got.Turn {
 		t.Fatalf("changes %+v", res.Changes)
 	}
-	if got.Workspace == nil || got.Workspace.Kind != queue.WorkspaceCopy || got.Workspace.Runner != w.r.ID() {
+	if got.Workspace == nil || got.Workspace.Kind != queue.WorkspaceCopy || got.Workspace.Machine != w.r.cfg.Folders.Machine() {
 		t.Fatalf("workspace %+v", got.Workspace)
 	}
 

@@ -866,7 +866,10 @@ const (
 // Workspace is where a session's turns run, on its runner.
 type Workspace struct {
 	Session string `json:"session"`
-	Runner  string `json:"runner"`
+	// Machine: the machine the copy is on (con_...), every sign-in of which
+	// takes the workspace's turns; "" when the sign-in that made it named
+	// none (copyMachine).
+	Machine string `json:"machine,omitempty"`
 	Kind    string `json:"kind"`
 	// Space: a copy or worktree, by its id on its runner. FolderRef: a
 	// folder used as it is, by its reference. Folder: a path on the
@@ -1689,7 +1692,7 @@ const laneKinds = `('turn','discard','update','close','put_away')`
 var forkTake = `json_extract(j.spec, '$.fork.workspace') IS NULL
 	OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND s.closed IS NULL)
 	OR NOT EXISTS (SELECT 1 FROM copies f WHERE f.id = json_extract(j.spec, '$.fork.workspace') AND f.team = j.team AND f.closed IS NULL)
-	OR EXISTS (SELECT 1 FROM copies f WHERE f.id = json_extract(j.spec, '$.fork.workspace') AND f.team = j.team AND f.closed IS NULL AND f.runner = r.id)`
+	OR EXISTS (SELECT 1 FROM copies f WHERE f.id = json_extract(j.spec, '$.fork.workspace') AND f.team = j.team AND f.closed IS NULL AND ` + copyHeldBy("f", "r") + `)`
 
 func jobCopyKey(a string) string {
 	return `COALESCE(NULLIF(json_extract(` + a + `.spec, '$.workspace'), ''), ` + a + `.session)`
@@ -1956,9 +1959,10 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		// copy key (CopyKey), so a job with a workspace but no session still finds
 		// it (not `session != ""`, which would skip a discard).
 		if copyID := CopyKey(spec.Workspace, session); copyID != "" {
-			var closed, removed sql.NullInt64
+			var closed sql.NullInt64
+			var removed bool
 			var machine string
-			err := tx.QueryRow(`SELECT s.closed, r.removed, r.name FROM copies s JOIN runners r ON r.id = s.runner
+			err := tx.QueryRow(`SELECT s.closed, `+copyMachineGone("s")+`, `+copyMachineName("s")+` FROM copies s
 				WHERE s.id = ? AND s.team = ?`, string(copyID), team).Scan(&closed, &removed, &machine)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("queue: read session: %w", err)
@@ -1966,7 +1970,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			if closed.Valid {
 				return ErrSessionClosed
 			}
-			if removed.Valid && !folderKind(kind) {
+			if removed && !folderKind(kind) {
 				return &RunnerRemovedError{Machine: machine}
 			}
 			if errors.Is(err, sql.ErrNoRows) && kind == KindTurn {
@@ -2271,14 +2275,14 @@ type querier interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
-const workspaceCols = `id, runner, kind, folder, repo, base, snapshot, created, closed, removed, removal_error`
+var workspaceCols = `id, ` + copyMachine("copies") + `, kind, folder, repo, base, snapshot, created, closed, removed, removal_error`
 
 func scanWorkspace(s scanner) (Workspace, error) {
 	var w Workspace
 	var created int64
 	var closed, removed sql.NullInt64
 	var where string
-	err := s.Scan(&w.Session, &w.Runner, &w.Kind, &where, &w.Repo, &w.Base, &w.Snapshot, &created, &closed, &removed, &w.RemovalError)
+	err := s.Scan(&w.Session, &w.Machine, &w.Kind, &where, &w.Repo, &w.Base, &w.Snapshot, &created, &closed, &removed, &w.RemovalError)
 	w.Created, w.Closed, w.Removed = fromNanos(created), optTime(closed), optTime(removed)
 	w.setWhere(where)
 	return w, err
@@ -2370,7 +2374,7 @@ func workspaceOf(db querier, j Job) (*Workspace, error) {
 // runner whose workspace it must remove (cleanup), once no job of it is left
 // running. Else the oldest queued job of the runner's team it may run, if it
 // has a free slot, as a new attempt with a lease: a job of a session the queue
-// knows goes only to that session's runner, and a session's turn
+// knows goes only to a runner of its copy's machine, and a session's turn
 // jobs run one at a time, so a next turn waits for the one before it. Reviews
 // never wait:
 // each runs in a session of its own. The count of the lane's places and the
@@ -2524,7 +2528,7 @@ func takeSQL(kinds string, now time.Time) string {
 				AND json_extract(j.spec, '$.awaits') IS NULL
 				AND ` + kinds + ` AND COALESCE(json_extract(r.caps, '$.role'), '') = ''
 				AND (j.kind IN ` + folderKinds + ` OR ` + jobCopyKey("j") + ` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
-					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND s.runner = r.id AND s.closed IS NULL))
+					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldBy("s", "r") + ` AND s.closed IS NULL))
 				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake(nanos(now)) + `)))
 				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + wallTake + `) AND (` + forkTake + `)
 				ORDER BY j.created, j.id LIMIT 1`
@@ -3721,14 +3725,14 @@ func (q *Queue) CloseSession(team string, id ids.WorkspaceID) (Workspace, error)
 // Removed records that the runner dealt with a closed session's workspace:
 // removed it, or, with removalErr, could not.
 func (q *Queue) Removed(runnerID, session, removalErr string) error {
-	res, err := q.db.Exec(`UPDATE copies SET removed = ?, removal_error = ? WHERE id = ? AND runner = ? AND closed IS NOT NULL AND removed IS NULL`,
+	res, err := q.db.Exec(`UPDATE copies SET removed = ?, removal_error = ? WHERE id = ? AND `+copyHeldByID("copies")+` AND closed IS NOT NULL AND removed IS NULL`,
 		nanos(q.now()), removalErr, session, runnerID)
 	if err != nil {
 		return fmt.Errorf("queue: write session: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		var one int
-		err := q.db.QueryRow(`SELECT 1 FROM copies WHERE id = ? AND runner = ? AND removed IS NOT NULL`, session, runnerID).Scan(&one)
+		err := q.db.QueryRow(`SELECT 1 FROM copies WHERE id = ? AND `+copyHeldByID("copies")+` AND removed IS NOT NULL`, session, runnerID).Scan(&one)
 		if err != nil {
 			return ErrNotFound
 		}

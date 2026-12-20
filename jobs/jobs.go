@@ -60,10 +60,10 @@
 // that names a machine (spec.machine) goes to that machine's runner and no
 // other, so a session runs on the machine that holds its folder for its
 // whole life: its copy is made there, its turns run there, its changes are
-// applied there, and a next job of a session goes to the session's runner.
-// The one exception keeps a session made before 0.5 going: a session whose
-// first turn another machine's runner built from a snapshot stays with that
-// runner, and its applies still go to the folder's machine. Each harness of
+// applied there, and a next job of a session goes to a runner of the
+// machine that holds its copy, whichever sign-in it runs under. The one
+// exception keeps a session made before 0.5 going: a session whose first turn
+// another machine's runner built from a snapshot stays with that machine, and its applies still go to the folder's machine. Each harness of
 // capabilities.harnesses may carry models and models_at: the model names the
 // harness's own cache held after the runner's latest turn of it. The built-in
 // runner of agentbus up is agentbus runner started by up as a process of its
@@ -1080,14 +1080,14 @@ func newRunnerToken() string {
 func (s *Server) enrolled(rn queue.Runner) {
 	if s.Logf != nil {
 		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
-		// Copies of the machine's sessions that an older sign-in still
-		// holds (queue's strandedTx): Take gives their turns only to that
-		// row, and its runner cannot come back, as its first report would
-		// name a machine this sign-in now holds (reportMachineTx refuses
-		// it; review t_5eaae7eafd1cc224 P2). Said at once, never left to be
+		// Open copies of the machine's sessions that are on no machine a
+		// sign-in holds (queue's strandedTx), such as a copy made under a
+		// 0.7.0 sign-in that named its machine under a key nothing reads:
+		// Take gives a session's turns only to a runner of its copy's
+		// machine, so no runner takes them. Said at once, never left to be
 		// found.
 		if rn.Stranded > 0 {
-			s.Logf("runner.copies_held_elsewhere machine=%s copies=%d: an older sign-in of this machine holds these sessions' copies, and this sign-in now holds the machine, so no runner takes their next turns; go on in a new session", rn.MachineID(), rn.Stranded)
+			s.Logf("runner.copies_held_elsewhere machine=%s copies=%d: these sessions' copies are on no machine a sign-in holds, such as one made by a sign-in that named no machine, so no runner takes their next turns; go on in a new session", rn.MachineID(), rn.Stranded)
 		}
 	}
 	if s.cfg.Record != nil && rn.MachineID() != "" {

@@ -522,14 +522,8 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			return
 		}
 		if ok {
-			// The copy's row names the sign-in that holds it; a client reads
-			// the machine (queue/machines.go).
-			machine, err := a.cfg.Queue.MachineOf(wsp.Runner)
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			cp = &SessionCopy{Runner: machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
+			// The copy belongs to its machine (queue/machines.go).
+			cp = &SessionCopy{Runner: wsp.Machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
 				Closed: wsp.Closed, Removed: wsp.Removed, Error: wsp.RemovalError}
 			if wsp.Closed != nil {
 				closed[ws] = *wsp.Closed
