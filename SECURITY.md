@@ -237,7 +237,8 @@ There, also hidden:
   `--private-key`, `--token`, `--password`, `--passwd`, `--passphrase`, `--credential`, with one
   dash or two (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As
   after a label, the rest of the text is hidden.
-- **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
+- **The word after `Bearer` or `Basic`**, quoted or not, unless it is an ordinary word under 16
+  letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
 
