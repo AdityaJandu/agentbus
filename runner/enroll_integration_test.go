@@ -239,3 +239,48 @@ func TestRestartRefusedWithAnUnreadableBody(t *testing.T) {
 		}
 	}
 }
+
+// A first report control answers 409 is sent again, whether or not the 409's
+// body could be read: an unreadable one names no generation, so the runner
+// counts on by one. (Review 2026-12-21: an unreadable 409 stood as a refusal,
+// and the restarted runner did not start, while a readable one was retried.)
+func TestRestartsFirstReportConflictUnreadable(t *testing.T) {
+	cfg, q, rn := restartWorld(t)
+	tr := &failOnce{fail: func(b jobs.RunnerBeat) (*http.Response, error) {
+		if b.Generation == 0 {
+			return nil, nil // the identity check goes through
+		}
+		return &http.Response{StatusCode: http.StatusConflict, Header: http.Header{}, ContentLength: 100, Body: &cutBody{}}, nil
+	}}
+	cfg.HTTP = &http.Client{Transport: tr}
+	r, err := Enroll(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("a restart whose first report was answered an unreadable 409: %v", err)
+	}
+	if r.ID() != rn.ID {
+		t.Fatalf("the runner started as %s, want its saved identity %s", r.ID(), rn.ID)
+	}
+	if got, err := q.GetRunner(queue.DefaultTeam, rn.ID); err != nil || got.Generation <= 7 {
+		t.Fatalf("control holds generation %d (%v), want the restart's report, newer than 7", got.Generation, err)
+	}
+}
+
+// A clean 2xx other than 200 stands as an answer, for the first report as for
+// the identity check: the error, never sent again. Only a 2xx whose body could
+// not be read is no answer. (Review 2026-12-21: a 204 to the first report was
+// retried until the runner stopped, while the identity check failed on it.)
+func TestRestartAnsweredNoContent(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		cfg, _, _ := restartWorld(t)
+		tr := &failOnce{fail: func(b jobs.RunnerBeat) (*http.Response, error) {
+			if (b.Generation == 0) != check {
+				return nil, nil // the other call goes through
+			}
+			return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}}
+		cfg.HTTP = &http.Client{Transport: tr}
+		if _, err := Enroll(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "204") {
+			t.Fatalf("identity check %v, 204: %v, want the error", check, err)
+		}
+	}
+}

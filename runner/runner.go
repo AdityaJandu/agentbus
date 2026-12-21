@@ -328,9 +328,10 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			// Copy turn taken at once failed with no probe yet).
 			// A report control did not answer, or answered 5xx, is sent again,
 			// as the identity check is, until ctx ends (2026-12-20: one failed
-			// report stopped the restarted runner). A 401 or 404 (the identity
+			// report stopped the restarted runner), and so is a 409 or a 2xx
+			// whose body could not be read (beat). A 401 or 404 (the identity
 			// replaced since the check) falls back as the check's does, and
-			// any other answer is the error.
+			// any other answer, a clean 204 too, is the error.
 			for {
 				ok, st := r.beat(ctx)
 				if ok {
@@ -722,7 +723,7 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 		case err != nil || (status != http.StatusOK && status != http.StatusNoContent):
 			wait, grew := r.down.failed(time.Now())
 			if grew {
-				r.cfg.Logf("%s", retryLine(r.cfg.Queue, status, wait))
+				r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a take", status, wait))
 			}
 			sleep(takeCtx, wait)
 			continue
@@ -2728,17 +2729,22 @@ func mustJSON(v any) json.RawMessage {
 	return b
 }
 
-// sleep waits d, or until ctx ends, and says whether it waited all of d.
-// waitDown waits the take loops' retry (r.down) after a call control did not
+// waitDown waits the take loops' retry (r.down) after a heartbeat of a
+// restart (the identity check or the first report) that control did not
 // answer (status 0) or answered with status, and says false once ctx ended.
+// A runner that is stopping logs no retry.
 func (r *Runner) waitDown(ctx context.Context, status int) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	wait, grew := r.down.failed(clock.Now())
 	if grew {
-		r.cfg.Logf("%s", retryLine(r.cfg.Queue, status, wait))
+		r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a heartbeat", status, wait))
 	}
-	return ctx.Err() == nil && sleep(ctx, wait)
+	return sleep(ctx, wait)
 }
 
+// sleep waits d, or until ctx ends, and says whether it waited all of d.
 func sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()

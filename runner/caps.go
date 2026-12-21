@@ -374,8 +374,12 @@ func (r *Runner) probeNow() {
 // One beat at a time, each read while it is sent, and each full report a
 // newer generation than the last: control keeps the newest, so a folder
 // that left the report (folders.List) does not come back from an older one.
-// It says whether control took the beat, and else the status control answered
-// it with, 0 for no answer or for a report control asked for twice.
+// It says whether control took the beat (or there was nothing to send), and
+// else the status control answered it with. The status is 0 when control did
+// not answer, answered a 2xx whose body could not be read, or still asked for
+// the report or refused its generation (409) on the second send: each is a
+// beat to send again. Any other status control answered stands, a 409 aside,
+// whether or not its body could be read.
 func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
@@ -422,18 +426,25 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 				return true, 0
 			}
 			r.ask, full = true, true
-		case err == nil && status == http.StatusConflict:
+		case status == http.StatusConflict:
 			// Two reports crossed, or control kept a newer one from before
-			// this runner restarted: count on from control's.
+			// this runner restarted: count on from control's. A 409 whose
+			// body could not be read names no generation (stale stays 0), so
+			// this one counts on by one, and a later send by one more, as
+			// a readable 409 is sent again (review 2026-12-21: an unreadable
+			// 409 stood as a refusal, and a restart did not start).
 			r.gen = max(r.gen, stale.Generation) + 1
 			r.ask, full = true, true
 		default:
 			r.ask = full // sent again with the next beat
 			r.cfg.Logf("runner.report_failed status=%d", status)
 			// Control's status stands whenever it answered, even with a body
-			// that could not be read: a refusal is one. Only a 2xx it could
-			// not use reads as no answer, to be sent again.
-			if status/100 == 2 {
+			// that could not be read: a refusal is one. Only a 2xx whose body
+			// could not be read reads as no answer, to be sent again. A clean
+			// 2xx other than 200 (a 204) is an answer, and stands as the
+			// identity check's does (runner.go, Enroll): sent again, it
+			// would be answered the same way until the runner stops.
+			if status/100 == 2 && err != nil {
 				return false, 0
 			}
 			return false, status
