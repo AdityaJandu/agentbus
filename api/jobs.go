@@ -238,9 +238,10 @@ var runnerRoutes = []route{
 		tag:     "Blobs",
 		summary: "Ask which blobs are missing",
 		doc: "The control plane's blob store holds every file of a snapshot and of a turn's changes, by the hex SHA-256 of its content. " +
-			"Of the hashes sent, at most 10000, the reply lists those it does not hold, so only those are sent. A runner's token.",
+			"Of the hashes sent, at most 10000, the reply lists, in the order sent, those it does not hold, so only those are sent. A runner's token. " +
+			"A blob none of the runner's own jobs reaches (as getBlobPack) is listed as missing whether held or not, so a runner learns nothing of another session's files; it sends that blob again, which is kept only when its SHA-256 is its hash.",
 		body:    blobs.MissingRequest{},
-		replies: []reply{ok(200, blobs.MissingReply{}, "The hashes not held."), badRequest, noBlobs, noRunnerToken},
+		replies: []reply{ok(200, blobs.MissingReply{}, "The hashes not held, or not of this runner's jobs."), badRequest, noBlobs, noRunnerToken, fail(500, "The runner's jobs could not be read.")},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/packs", op: "putBlobPack",
 		tag:     "Blobs",
