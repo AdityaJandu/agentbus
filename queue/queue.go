@@ -2556,11 +2556,15 @@ func takeArgs(runnerID, team string, now time.Time) []any {
 	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now.Add(-RunnerFresh))}
 }
 
-// revokedJob ends queued job id as cancelled, reason revoked, when its maker
-// chain reaches a revoked key (live.go), and says so.
-func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
+// jobLive says whether job id of team is live: every link of its maker
+// chain (linkParents) is live (live.go). A job no row holds is not.
+func jobLive(tx *sql.Tx, team, id string) (bool, error) {
 	var raw sql.NullString
-	if err := tx.QueryRow(`SELECT links FROM jobs WHERE id = ?`, id).Scan(&raw); err != nil {
+	err := tx.QueryRow(`SELECT links FROM jobs WHERE id = ? AND team = ?`, id, team).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, fmt.Errorf("queue: read job: %w", err)
 	}
 	var l Links
@@ -2571,10 +2575,19 @@ func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
 	}
 	switch err := live(tx, team, linkParents(l)); {
 	case errors.Is(err, ErrTreeRevoked):
+		return false, nil
 	case err != nil:
 		return false, err
-	default:
-		return false, nil
+	}
+	return true, nil
+}
+
+// revokedJob ends queued job id as cancelled, reason revoked, when its maker
+// chain reaches a revoked key (jobLive), and says so.
+func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
+	ok, err := jobLive(tx, team, id)
+	if err != nil || ok {
+		return false, err
 	}
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, updated = ?, ended = ? WHERE id = ?`,
 		Cancelled, ReasonRevoked, nanos(now), nanos(now), id); err != nil {
