@@ -71,7 +71,7 @@ var clockAllowed = map[string]int{
 	"cmd/agentbus/requestlog.go": 2,  // a refused body's read deadline (real: Go's server owns it)
 	"blobs/blobs.go":             5,  // a touch's age; a temp name; the sweep's now; blob ages (real, clock)
 	"store/store.go":             7,  // the open's lock retry and its 1 s limit; busy_timeout (3, guess); row times
-	"jobs/finisher.go":           4,  // the finisher's pace; the finish wait, 5 s (guess); event times
+	"jobs/finisher.go":           3,  // the finisher's pace; event times
 	"jobs/jobs.go":               4,  // event times; the take's long poll, 30 s (real) and its lease tick (a pace)
 	"jobs/blobs.go":              2,  // a pack's write deadline (real)
 	"jobs/sweep.go":              1,  // the sweep's pace
@@ -80,7 +80,7 @@ var clockAllowed = map[string]int{
 	"runner/outbox.go":           3,  // when an entry opened; the drain's pace; outbox age 7 d (real)
 	"runner/record.go":           1,  // the live report's pace
 	"runner/retry.go":            2,  // the retry's wait (a pace)
-	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s, and the 10 s short client (guesses); retry times; heartbeat pace; turn time limit and stop graces (real)
+	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); retry times; heartbeat pace; turn time limit and stop graces (real)
 	"runner/command.go":          1,  // the command's time limit (real)
 	"runner/notes.go":            1,  // the ask wait (real)
 	"runner/turnupdate.go":       1,  // the ask wait, 2 s (real)

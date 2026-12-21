@@ -1538,12 +1538,13 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		writeJSON(w, http.StatusOK, cur)
 		return
 	}
-	j, err := s.fin.await(r.Context(), cur.Team, cur.ID, r.PathValue("id"), FinishWait)
+	j, err := s.fin.await(r.Context(), cur.Team, cur.ID, r.PathValue("id"))
 	switch {
 	case errors.Is(err, errOutcome):
 		s.internal(w) // saved: the finisher tries again; so may the runner
 		return
 	case errors.Is(err, errFinishing):
+		// The caller left: nobody reads this answer.
 		fail(w, http.StatusServiceUnavailable, "the finish is saved and is being ended; send it again")
 		return
 	case err != nil:

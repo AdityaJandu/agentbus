@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/harness"
@@ -177,7 +178,6 @@ type Runner struct {
 	// they differ (trim.go). A count, not a yes or no, so a sweep that ends
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
-	short           *http.Client // queue calls other than take
 	id, token       string
 	heartbeat       time.Duration
 	lease           time.Duration
@@ -273,19 +273,42 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if cfg.Labels == nil {
 		cfg.Labels = []string{"agentbus"}
 	}
-	r := &Runner{cfg: cfg, kick: make(chan struct{}, 1), meter: meter{kick: make(chan struct{}, 1)},
-		// Shorter than a lease, so one slow call cannot outlast it.
-		short: &http.Client{Timeout: 10 * time.Second, Transport: cfg.HTTP.Transport}}
+	// One client for every call to control, with the long poll's limit. A
+	// call that renews a lease runs out sooner, at a third of the lease
+	// (attempt.post), and is sent again. Until 2026-12-20 calls other than
+	// take ran out at 10 s (a guess), and a restart's first call that did
+	// stopped the runner.
+	fresh := func() *Runner {
+		return &Runner{cfg: cfg, kick: make(chan struct{}, 1), meter: meter{kick: make(chan struct{}, 1)}}
+	}
+	r := fresh()
 	// A saved identity is used again when the control plane still knows it.
+	// A restart waits for control as the take loops do (r.down): a call it
+	// did not answer, answered 5xx or answered 2xx with a reply that could
+	// not be read, is tried again until ctx ends, so a
+	// control that is slow or away when the runner starts stops nothing.
 	if st, ok := loadState(cfg.StateFile); ok {
 		var rn jobs.RunnerBeatReply
-		// Generation 0 names no report: the identity check alone. Control
-		// answers the generation it holds, which this process counts on from.
-		status, err := call(ctx, r.short, cfg.Queue+"/api/v0/runner/heartbeat", st.Token,
-			jobs.RunnerBeat{Labels: cfg.Labels, Protocol: jobs.ProtocolVersion}, &rn)
-		if err != nil {
-			return nil, err
+		var status int
+		for {
+			// Generation 0 names no report: the identity check alone. Control
+			// answers the generation it holds, which this process counts on from.
+			var err error
+			status, err = call(ctx, r.cfg.HTTP, cfg.Queue+"/api/v0/runner/heartbeat", st.Token,
+				jobs.RunnerBeat{Labels: cfg.Labels, Protocol: jobs.ProtocolVersion}, &rn)
+			// A status control answered stands even when its body could not
+			// be read, but a 2xx that could not be used is no answer.
+			if status != 0 && status < 500 && (err == nil || status/100 != 2) {
+				break
+			}
+			if !r.waitDown(ctx, status) {
+				if err == nil {
+					err = fmt.Errorf("runner: the saved runner's heartbeat answered %d", status)
+				}
+				return nil, err
+			}
 		}
+		r.down.answered()
 		if status == http.StatusOK {
 			// A saved identity, from a restart or agentbus login, checks control
 			// the same way a fresh enrol does: its reply carries the version.
@@ -303,10 +326,29 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			// turn before its own wall probe, as a fresh enroll does (found in
 			// review 2026-12-02: a restart kept the old wall report, and a
 			// Copy turn taken at once failed with no probe yet).
-			if !r.beat(ctx) {
-				return nil, errors.New("runner: control did not take this runner's first report")
+			// A report control did not answer, or answered 5xx, is sent again,
+			// as the identity check is, until ctx ends (2026-12-20: one failed
+			// report stopped the restarted runner). A 401 or 404 (the identity
+			// replaced since the check) falls back as the check's does, and
+			// any other answer is the error.
+			for {
+				ok, st := r.beat(ctx)
+				if ok {
+					r.down.answered()
+					return r, nil
+				}
+				if st != 0 && st < 500 {
+					status = st
+					break
+				}
+				if !r.waitDown(ctx, st) {
+					return nil, errors.New("runner: control did not take this runner's first report")
+				}
 			}
-			return r, nil
+			if status != http.StatusUnauthorized && status != http.StatusNotFound {
+				return nil, fmt.Errorf("runner: the saved runner's first report answered %d", status)
+			}
+			r = fresh() // nothing of the saved identity goes on
 		}
 		if status != http.StatusUnauthorized && status != http.StatusNotFound {
 			return nil, fmt.Errorf("runner: the saved runner's heartbeat answered %d", status)
@@ -722,7 +764,7 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 	if err := r.cfg.Engine.RemoveHome(w.Session); err != nil && msg == "" {
 		msg = "the session's home could not be removed"
 	}
-	status, err := call(context.WithoutCancel(ctx), r.short, r.cfg.Queue+"/api/v0/runner/removed", r.token,
+	status, err := call(context.WithoutCancel(ctx), r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)
 	// The report's storage shows the close (storage.go).
@@ -1030,11 +1072,30 @@ func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (
 		c.Protocol = jobs.ProtocolVersion
 		body = c
 	}
-	status, err := callErr(context.WithoutCancel(ctx), at.r.short, at.path(op), at.r.token, body, out, errOut)
-	if err == nil && status == http.StatusOK && (op == "heartbeat" || op == "start") {
+	renews := op == "heartbeat" || op == "start"
+	call := context.WithoutCancel(ctx)
+	if renews {
+		// A call that renews the lease runs out at a third of it, so a reply
+		// held up leaves time to send it again (its loop does) before the
+		// lease ends: the client's own limit is the long poll's, past a lease.
+		var cancel context.CancelFunc
+		call, cancel = context.WithTimeout(call, at.r.renewWithin())
+		defer cancel()
+	}
+	status, err := callErr(call, at.r.cfg.HTTP, at.path(op), at.r.token, body, out, errOut)
+	if err == nil && status == http.StatusOK && renews {
 		at.r.down.heard()
 	}
 	return status, err
+}
+
+// renewWithin is how long a call that renews a lease may take: a third of
+// the lease control handed out, or of jobs.Lease before it did.
+func (r *Runner) renewWithin() time.Duration {
+	if r.lease > 0 {
+		return r.lease / 3
+	}
+	return jobs.Lease / 3
 }
 
 // gone says control answered that the attempt is no longer current: control
@@ -2668,6 +2729,16 @@ func mustJSON(v any) json.RawMessage {
 }
 
 // sleep waits d, or until ctx ends, and says whether it waited all of d.
+// waitDown waits the take loops' retry (r.down) after a call control did not
+// answer (status 0) or answered with status, and says false once ctx ended.
+func (r *Runner) waitDown(ctx context.Context, status int) bool {
+	wait, grew := r.down.failed(clock.Now())
+	if grew {
+		r.cfg.Logf("%s", retryLine(r.cfg.Queue, status, wait))
+	}
+	return ctx.Err() == nil && sleep(ctx, wait)
+}
+
 func sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()

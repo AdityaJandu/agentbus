@@ -374,7 +374,9 @@ func (r *Runner) probeNow() {
 // One beat at a time, each read while it is sent, and each full report a
 // newer generation than the last: control keeps the newest, so a folder
 // that left the report (folders.List) does not come back from an older one.
-func (r *Runner) beat(ctx context.Context) bool {
+// It says whether control took the beat, and else the status control answered
+// it with, 0 for no answer or for a report control asked for twice.
+func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
@@ -385,7 +387,7 @@ func (r *Runner) beat(ctx context.Context) bool {
 	key, _ := json.Marshal(c)
 	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
 	if !probe && !full {
-		return true
+		return true, 0
 	}
 	// Every full report is a new generation, and control takes a report only
 	// when it is newer than the one it holds: one number, one body, across a
@@ -403,7 +405,7 @@ func (r *Runner) beat(ctx context.Context) bool {
 		}
 		var rep jobs.RunnerBeatReply
 		var stale jobs.StaleReport
-		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
+		status, err := callErr(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
 		switch {
 		case err == nil && status == http.StatusOK:
 			r.setInterval(rep.ProbeMS)
@@ -417,7 +419,7 @@ func (r *Runner) beat(ctx context.Context) bool {
 			}
 			if !rep.Report || full {
 				r.sentProbe = probes
-				return true
+				return true, 0
 			}
 			r.ask, full = true, true
 		case err == nil && status == http.StatusConflict:
@@ -428,10 +430,16 @@ func (r *Runner) beat(ctx context.Context) bool {
 		default:
 			r.ask = full // sent again with the next beat
 			r.cfg.Logf("runner.report_failed status=%d", status)
-			return false
+			// Control's status stands whenever it answered, even with a body
+			// that could not be read: a refusal is one. Only a 2xx it could
+			// not use reads as no answer, to be sent again.
+			if status/100 == 2 {
+				return false, 0
+			}
+			return false, status
 		}
 	}
-	return false
+	return false, 0
 }
 
 // wallReading is one reading of this runner's last wall probe, for one turn
