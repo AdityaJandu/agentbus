@@ -145,7 +145,7 @@ func secretName(name string) bool {
 // has them hidden. Every credential a call carries is remembered before
 // anything of the call is kept or recorded: serve does what the agent sent
 // first, rememberSet what control's credential puts in its place as soon
-// as it is read, Rewrite what goes on to the vendor, and modifyResponse
+// as it is read, Rewrite what goes on to the vendor, and rememberReply
 // what the vendor's reply headers return (such as Set-Cookie).
 // It reads the same list vendorGuard does, so a call the guard refuses never
 // has a token kept that redaction did not learn first.
@@ -156,6 +156,11 @@ func rememberCredentials(h http.Header, rawQuery string) {
 		// space is remembered whole.
 		redact.Known.RememberHeader(v)
 		redact.Known.Remember(agentBusTokens(v)...)
+	}
+	// A value under redact.MinCredential is remembered with its name only,
+	// so it is hidden beside that name and never as a bare word.
+	for _, p := range credentialPairs(h, rawQuery) {
+		redact.Known.RememberPair(p.name, p.sep, p.value)
 	}
 }
 
@@ -263,7 +268,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
-		Transport:      refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}},
+		Transport:      rememberReply{refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}}},
 		FlushInterval:  -1,
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
@@ -900,11 +905,24 @@ func turnID(session string, basis []byte) string {
 	return "t_" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+// rememberReply remembers every credential header of each reply
+// (Set-Cookie, X-Api-Key, Authorization, a header Connection names) as the
+// transport returns it: the one place the reply's headers are whole, before
+// anything of it is read, kept or recorded, on unwatched and service paths
+// too. ReverseProxy removes the hop-by-hop headers (one Connection names,
+// Proxy-Authorization) before ModifyResponse runs, so a credential in one,
+// echoed in the body, was never learned there (Codex review, 2026-12-12).
+type rememberReply struct{ next http.RoundTripper }
+
+func (t rememberReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if resp != nil {
+		rememberCredentials(resp.Header, "")
+	}
+	return resp, err
+}
+
 func (g *Gateway) modifyResponse(resp *http.Response) error {
-	// Every credential header the vendor returns (Set-Cookie, X-Api-Key,
-	// Authorization, etc.) is remembered before anything of the reply is
-	// read, kept or recorded — on unwatched and service paths too.
-	rememberCredentials(resp.Header, "")
 	// chatgpt.com streams codex's reply with no Content-Type. Go's server
 	// would then add one it guessed from the first bytes, "text/plain;
 	// charset=utf-8", and the runner's gateway would read the stream as one

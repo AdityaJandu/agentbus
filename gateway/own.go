@@ -237,6 +237,71 @@ func credentialValues(h http.Header, rawQuery string) (out []string, readable bo
 	return out, readable
 }
 
+// credentialPair is a credential's value with the name it was sent under,
+// and the separator between them: '=' for a cookie pair or a query
+// parameter, ':' for a header.
+type credentialPair struct {
+	name, value string
+	sep         byte
+}
+
+// credentialPairs are the values credentialValues reads, each with its name
+// (redact.Set.RememberPair): every cookie pair of Cookie, the first of each
+// Set-Cookie, every other credential header's value after its scheme, and
+// every value of a credential query parameter. Each value as far as it
+// unescapes, as credentialValues reads it.
+func credentialPairs(h http.Header, rawQuery string) []credentialPair {
+	var out []credentialPair
+	cookie := func(c string) {
+		n, cv, ok := strings.Cut(c, "=")
+		n, cv = strings.TrimSpace(n), strings.Trim(strings.TrimSpace(cv), `"`)
+		if !ok || n == "" || cv == "" {
+			return
+		}
+		layers, _ := unescapeLayers(cv)
+		for _, l := range layers {
+			out = append(out, credentialPair{n, l, '='})
+		}
+	}
+	for name, vals := range h {
+		name = http.CanonicalHeaderKey(name)
+		if !secretName(name) {
+			continue
+		}
+		for _, v := range vals {
+			switch name {
+			case "Cookie":
+				for _, c := range strings.Split(v, ";") {
+					cookie(c)
+				}
+			case "Set-Cookie":
+				pair, _, _ := strings.Cut(v, ";")
+				cookie(pair)
+			default:
+				layers, _ := unescapeLayers(v)
+				for _, l := range layers {
+					out = append(out, credentialPair{name, l, ':'})
+				}
+			}
+		}
+	}
+	for _, part := range strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, v, _ := strings.Cut(part, "=")
+		names, _ := unescapeLayers(name)
+		vals, _ := unescapeLayers(v)
+		for _, n := range names {
+			n = strings.ReplaceAll(n, "+", " ")
+			if !secretName(n) {
+				continue
+			}
+			for _, d := range vals {
+				out = append(out, credentialPair{n, d, '='})
+			}
+		}
+	}
+	return out
+}
+
 // valueForms is v as a credential is read wherever it is carried, header
 // or query: v whole, and each token of AgentBus that a run of base64 in v
 // carries as a whole field. So a token is found under any scheme that
