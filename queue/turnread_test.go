@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/testwait"
 )
@@ -82,5 +83,62 @@ func TestTurnReadsDoNotWaitForAWrite(t *testing.T) {
 	}
 	if err := q.Live(DefaultTeam, k.ID); !errors.Is(err, ErrTreeRevoked) {
 		t.Fatalf("Live after the revoke: %v, want ErrTreeRevoked", err)
+	}
+}
+
+// 2026-12-21, the step after: every request with a turn token asks
+// CurrentAttempt at the door (jobs.attemptJob), and it read in a write
+// transaction, so a turn's request waited in the writer's line. A lease
+// still alive answers through the readers while a transaction holds the
+// writer. A lease that ran out still goes to the writer, which settles it
+// (expire) and answers ErrStale, as before.
+func TestCurrentAttemptReadsWithoutTheWriter(t *testing.T) {
+	q, c := open(t)
+	r := runner(t, q, 1)
+	j := job(t, q, "k-current")
+	_, a := take(t, q, r)
+
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- q.tx(func(tx *sql.Tx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	testwait.Recv(t, "a transaction holds the writer", entered)
+	got := make(chan error, 1)
+	go func() {
+		gj, ga, err := q.CurrentAttempt(r.ID, a.ID, a.Number)
+		if err == nil && (gj.ID != j.ID || ga.ID != a.ID) {
+			err = errors.New("CurrentAttempt: another job or attempt")
+		}
+		got <- err
+	}()
+	// On today's writer this waits for the transaction, which waits for it:
+	// the test binary's -timeout ends it.
+	if err := testwait.Recv(t, "CurrentAttempt of a live lease, while a write is open", got); err != nil {
+		t.Fatal(err)
+	}
+	// A number not the attempt's is stale from the readers too.
+	if _, _, err := q.CurrentAttempt(r.ID, a.ID, a.Number+1); !errors.Is(err, ErrStale) {
+		t.Fatalf("CurrentAttempt of another number: %v, want ErrStale", err)
+	}
+	close(release)
+	if err := testwait.Recv(t, "the transaction ends", done); err != nil {
+		t.Fatal(err)
+	}
+
+	// The lease runs out: the writer settles it, as Sweep would.
+	c.add(lease + time.Second)
+	if _, _, err := q.CurrentAttempt(r.ID, a.ID, a.Number); !errors.Is(err, ErrStale) {
+		t.Fatalf("CurrentAttempt after the lease ran out: %v, want ErrStale", err)
+	}
+	after := state(t, q, j.ID)
+	if after.State != Queued || after.Attempt != "" {
+		t.Fatalf("after the lease ran out: state %s attempt %q, want queued with none", after.State, after.Attempt)
+	}
+	if _, _, err := q.CurrentAttempt(r.ID, a.ID, a.Number); !errors.Is(err, ErrStale) {
+		t.Fatalf("CurrentAttempt of the settled attempt: %v, want ErrStale", err)
 	}
 }

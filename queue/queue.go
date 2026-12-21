@@ -1324,7 +1324,9 @@ func Open(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) 
 	// other call, so the line, and the answer, grew with the requests
 	// sent (2026-12-19: one POST /api/v0/turns took over 300 s under a
 	// polling storm). Now the route waits in that line once, for its own
-	// write (TestTurnReadsDoNotWaitForAWrite).
+	// write (TestTurnReadsDoNotWaitForAWrite). A turn token's check at the
+	// door reads here too (CurrentAttempt), and takes the writer only to
+	// settle a lease that ran out (TestTurnRouteDoesNotWaitForAWrite).
 	rq := url.Values{}
 	rq.Add("_pragma", "busy_timeout(5000)")
 	rq.Add("_pragma", "query_only(1)")

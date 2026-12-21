@@ -349,6 +349,11 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 			writeError(w, http.StatusConflict, why)
 			return agents.Agent{}, false
 		}
+		// The one step of a session's first turn that holds the queue's
+		// writer before the job's own write: it is the lock that keeps a
+		// revoke from committing between the live check and the binding
+		// (queue.WithLive). Only the first turn binds; the read above is
+		// outside it.
 		err = a.withLive(r, func() error {
 			var err error
 			bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now())
