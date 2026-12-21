@@ -700,11 +700,7 @@ func TestTurnsAhead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out []string
-		for _, a := range list {
-			out = append(out, a.ID)
-		}
-		return out
+		return list
 	}
 	if got := ids(first); len(got) != 0 {
 		t.Fatalf("ahead of the first: %v", got)

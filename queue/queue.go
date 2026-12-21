@@ -1317,7 +1317,14 @@ func Open(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) 
 	// The lists' reads have connections of their own (rd), so a read never
 	// waits for the one connection a periodic job's transaction holds: in
 	// WAL a reader sees the last commit and never waits on the writer
-	// (TestListReadsDoNotWaitForAWrite).
+	// (TestListReadsDoNotWaitForAWrite). So do the reads every API request
+	// makes to check its key (key, Live) and the reads of POST
+	// /api/v0/turns around its one write (HasKey, SessionHasWork,
+	// TurnsAhead, Get): on the writer, each waited in one line with every
+	// other call, so the line, and the answer, grew with the requests
+	// sent (2026-12-19: one POST /api/v0/turns took over 300 s under a
+	// polling storm). Now the route waits in that line once, for its own
+	// write (TestTurnReadsDoNotWaitForAWrite).
 	rq := url.Values{}
 	rq.Add("_pragma", "busy_timeout(5000)")
 	rq.Add("_pragma", "query_only(1)")
@@ -1661,7 +1668,7 @@ func (q *Queue) HasKey(team, key string) (bool, error) {
 		return false, nil
 	}
 	var n int
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&n); err != nil {
+	if err := q.rd.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&n); err != nil {
 		return false, fmt.Errorf("queue: read key: %w", err)
 	}
 	return n > 0, nil
@@ -1786,7 +1793,7 @@ func barriersBefore(a string, now int64) string {
 // predicate, if one is ever needed, is a distinct WorkspaceHasWork.
 func (q *Queue) SessionHasWork(team, session string) (bool, error) {
 	var n int
-	err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs o, (SELECT ? AS session) j WHERE o.team = ? AND o.ended IS NULL
+	err := q.rd.QueryRow(`SELECT COUNT(*) FROM jobs o, (SELECT ? AS session) j WHERE o.team = ? AND o.ended IS NULL
 		AND o.kind = 'turn' AND o.session = j.session`, session, team).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("queue: read session work: %w", err)
@@ -1794,13 +1801,15 @@ func (q *Queue) SessionHasWork(team, session string) (bool, error) {
 	return n > 0, nil
 }
 
-// TurnsAhead are the jobs the job waits behind in its workspace's lane, oldest
-// first: every job o for which laneTake says the job waits for o -- the one
-// rule Take obeys, so what is shown waiting ahead is what Take waits for. An
-// asked session's turn waits behind the asker's, since both name the one
-// workspace. None for a job of no lane (laneKinds).
-func (q *Queue) TurnsAhead(team, id string) ([]Job, error) {
-	rows, err := q.db.Query(`SELECT o.id FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
+// TurnsAhead are the ids of the jobs the job waits behind in its workspace's
+// lane, oldest first: every job o for which laneTake says the job waits for o
+// -- the one rule Take obeys, so what is shown waiting ahead is what Take
+// waits for. An asked session's turn waits behind the asker's, since both
+// name the one workspace. None for a job of no lane (laneKinds). One read:
+// POST /api/v0/turns answers with how many, and reading each job too made
+// its answer cost three reads per job ahead.
+func (q *Queue) TurnsAhead(team, id string) ([]string, error) {
+	rows, err := q.rd.Query(`SELECT o.id FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
 		WHERE o.team = j.team AND o.id != j.id AND (`+laneTake(nanos(q.now()))+`)
 		ORDER BY o.rowid`, id, team)
 	if err != nil {
@@ -1819,15 +1828,7 @@ func (q *Queue) TurnsAhead(team, id string) ([]Job, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("queue: list turns ahead: %w", err)
 	}
-	jobs := make([]Job, 0, len(ids))
-	for _, s := range ids {
-		j, err := q.Get(team, s)
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, j)
-	}
-	return jobs, nil
+	return ids, nil
 }
 
 // create is Create with the session the job is tied to: spec.Session for a
@@ -2186,17 +2187,17 @@ func (q *Queue) ByKey(team, key string) (Job, error) {
 
 // Get reads one job of team, with its attempts, oldest first.
 func (q *Queue) Get(team, id string) (Job, error) {
-	j, err := scanJob(q.db.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, id, team))
+	j, err := scanJob(q.rd.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, id, team))
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
 	}
 	if err != nil {
 		return j, fmt.Errorf("queue: read job: %w", err)
 	}
-	if j.Workspace, err = workspaceOf(q.db, j); err != nil {
+	if j.Workspace, err = workspaceOf(q.rd, j); err != nil {
 		return j, err
 	}
-	rows, err := q.db.Query(`SELECT `+attemptCols+` FROM attempts WHERE job = ? ORDER BY number`, id)
+	rows, err := q.rd.Query(`SELECT `+attemptCols+` FROM attempts WHERE job = ? ORDER BY number`, id)
 	if err != nil {
 		return j, fmt.Errorf("queue: read attempts: %w", err)
 	}
