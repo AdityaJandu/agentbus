@@ -376,10 +376,10 @@ func (r *Runner) probeNow() {
 // that left the report (folders.List) does not come back from an older one.
 // It says whether control took the beat (or there was nothing to send), and
 // else the status control answered it with. The status is 0 when control did
-// not answer, answered a 2xx whose body could not be read, or still asked for
-// the report or refused its generation (409) on the second send: each is a
-// beat to send again. Any other status control answered stands, a 409 aside,
-// whether or not its body could be read.
+// not answer, answered a 2xx whose body could not be read, or refused its
+// generation (409) on the second send: each is a beat to send again. Any
+// other status control answered stands, a 409 aside, whether or not its body
+// could be read.
 func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()

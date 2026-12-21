@@ -81,7 +81,6 @@ var clockAllowed = map[string]int{
 	"runner/record.go":           1,  // the live report's pace
 	"runner/retry.go":            2,  // the retry's wait (a pace)
 	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); retry times; heartbeat pace; turn time limit and stop graces (real)
-	"runner/command.go":          1,  // the command's time limit (real)
 	"runner/notes.go":            1,  // the ask wait (real)
 	"runner/turnupdate.go":       1,  // the ask wait, 2 s (real)
 	"run/command.go":             2,  // the command's time limit and its stop grace (real)
@@ -102,7 +101,6 @@ var clockAllowed = map[string]int{
 	"gateway/hold.go":    2,
 	"gateway/relayed.go": 3,
 	// Calls to the outside: models, login, remote settings, wall probe, git diff (real).
-	"harness/agy.go":            1,
 	"harness/probe.go":          1,
 	"isolation/unified.go":      1,
 	"settings/remote.go":        2,
@@ -215,8 +213,11 @@ func judge(found map[string][]string, allowed map[string]int) []string {
 
 // clockCalls lists, as "line: call", what the Go file src (named name)
 // does that the rule names: a time or context function of timeCalls, a
-// deadline method, a Timeout-named field set in a composite literal, and
-// the text busy_timeout in any case, as SQLite reads its pragmas.
+// deadline method, a Timeout-named field of a standard-library type set
+// (in its composite literal, or by an assignment to it), and the text
+// busy_timeout in any case, as SQLite reads its pragmas. Our own types'
+// Timeout fields (a harness's StatusTimeout, run.Command's Timeout) are
+// limits the code hands on, not timers: what reads them is checked.
 func clockCalls(name string, src []byte) ([]string, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
@@ -225,17 +226,93 @@ func clockCalls(name string, src []byte) ([]string, error) {
 	}
 	// The name each package of timeCalls is imported under in this file.
 	names := map[string]string{}
+	// The names the file's standard-library packages are imported under:
+	// a type named through one is the standard library's.
+	std := map[string]bool{}
 	for _, im := range f.Imports {
 		path, _ := strconv.Unquote(im.Path.Value)
-		if _, ok := timeCalls[path]; !ok {
-			continue
-		}
-		local := path
+		local := path[strings.LastIndex(path, "/")+1:]
 		if im.Name != nil {
 			local = im.Name.Name
 		}
-		names[local] = path
+		if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") {
+			std[local] = true
+		}
+		if _, ok := timeCalls[path]; ok {
+			names[local] = path
+		}
 	}
+	stdType := func(e ast.Expr) bool {
+		if s, ok := e.(*ast.StarExpr); ok {
+			e = s.X
+		}
+		if s, ok := e.(*ast.SelectorExpr); ok {
+			if id, ok := s.X.(*ast.Ident); ok {
+				return std[id.Name]
+			}
+		}
+		return false
+	}
+	// stdValue says whether e makes a value of a standard-library type: its
+	// literal, a pointer to one, or new of one.
+	stdValue := func(e ast.Expr) bool {
+		if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+			e = u.X
+		}
+		switch e := e.(type) {
+		case *ast.CompositeLit:
+			return e.Type != nil && stdType(e.Type)
+		case *ast.CallExpr:
+			id, ok := e.Fun.(*ast.Ident)
+			return ok && id.Name == "new" && len(e.Args) == 1 && stdType(e.Args[0])
+		}
+		return false
+	}
+	// The names (variables, parameters, fields) the file gives values of a
+	// standard-library type, read without type checking: by name, so an
+	// assignment c.Timeout = ... counts when c is one of them.
+	held := map[string]bool{}
+	last := func(e ast.Expr) string {
+		switch e := e.(type) {
+		case *ast.Ident:
+			return e.Name
+		case *ast.SelectorExpr:
+			return e.Sel.Name
+		}
+		return ""
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Field:
+			if stdType(n.Type) {
+				for _, id := range n.Names {
+					held[id.Name] = true
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				if (n.Type != nil && stdType(n.Type)) || (i < len(n.Values) && stdValue(n.Values[i])) {
+					held[id.Name] = true
+				}
+			}
+		case *ast.AssignStmt:
+			if len(n.Lhs) == len(n.Rhs) {
+				for i, l := range n.Lhs {
+					// An index or a dereference names nothing to
+					// hold: an empty name would match every later
+					// Timeout set through one.
+					if name := last(l); name != "" && stdValue(n.Rhs[i]) {
+						held[name] = true
+					}
+				}
+			}
+		case *ast.KeyValueExpr:
+			if k, ok := n.Key.(*ast.Ident); ok && stdValue(n.Value) {
+				held[k.Name] = true
+			}
+		}
+		return true
+	})
 	var out []string
 	at := func(n ast.Node, what string) {
 		out = append(out, strconv.Itoa(fset.Position(n.Pos()).Line)+": "+what)
@@ -260,11 +337,26 @@ func clockCalls(name string, src []byte) ([]string, error) {
 				}
 			}
 		case *ast.CompositeLit:
+			if n.Type == nil || !stdType(n.Type) {
+				return true
+			}
 			for _, e := range n.Elts {
 				if kv, ok := e.(*ast.KeyValueExpr); ok {
-					if k, ok := kv.Key.(*ast.Ident); ok && strings.Contains(k.Name, "Timeout") {
+					if k, ok := kv.Key.(*ast.Ident); ok && timeoutField(k.Name) {
 						at(kv, k.Name+": in a literal")
 					}
+				}
+			}
+		case *ast.AssignStmt:
+			for _, l := range n.Lhs {
+				// On a value the file holds, or on a standard-library
+				// package's own variable (http.DefaultClient).
+				s, ok := l.(*ast.SelectorExpr)
+				if !ok || !timeoutField(s.Sel.Name) {
+					continue
+				}
+				if name := last(s.X); (name != "" && held[name]) || stdType(s.X) {
+					at(s, "."+s.Sel.Name+" set")
 				}
 			}
 		case *ast.BasicLit:
@@ -288,6 +380,11 @@ func nodeClockCalls(src []byte) []string {
 	return out
 }
 
+// timeoutField says whether a field named name is a time limit the rule
+// names: one ending in Timeout (Timeout, ReadHeaderTimeout,
+// IdleConnTimeout), in a literal and in an assignment alike.
+func timeoutField(name string) bool { return strings.HasSuffix(name, "Timeout") }
+
 // moduleRoot is the folder holding go.mod, above this package.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
@@ -309,7 +406,15 @@ func moduleRoot(t *testing.T) string {
 
 // The check itself must see each shape the rule names, under any import
 // name, and nothing else: a time.Time's own After, a Duration, a Timeout
-// read (not set) are no clock calls.
+// read (not set), our own types' Timeout fields (set in a literal or by an
+// assignment) are no clock calls. A Timeout set on a standard-library value
+// is one, in its literal or by an assignment to a variable, parameter or
+// field of that type, or to a standard-library package's own variable
+// (http.DefaultClient). A standard-library value stored through an index or
+// a dereference marks no name, so a later Timeout set through an index or a
+// call (cfgs[0], getCfg()) is not one (Agy's review 2026-12-21: such a store
+// marked the empty name, and every such set was flagged). A literal and an
+// assignment name a limit the same way: a field ending in Timeout.
 func TestProductLimitsUseTheClockSeesACall(t *testing.T) {
 	src := `package p
 
@@ -317,11 +422,15 @@ import (
 	ctx "context"
 	"net/http"
 	"time"
+
+	"example.com/m/run"
 )
 
 var now = time.Now
 
-func f(c net.Conn, t time.Time, cfg Config) {
+type holder struct{ srv *http.Server }
+
+func f(c net.Conn, t time.Time, cfg Config, hc *http.Client, h holder) {
 	time.Sleep(time.Second)
 	<-time.After(time.Second)
 	_, cancel := ctx.WithTimeout(ctx.Background(), time.Second)
@@ -333,13 +442,33 @@ func f(c net.Conn, t time.Time, cfg Config) {
 	_ = t.After(t)
 	_ = cfg.Timeout
 	_ = time.Duration(5) * time.Second
+	_ = Info{StatusTimeout: time.Second}
+	_ = run.Command{Timeout: time.Second}
+	cfg.Timeout = time.Second
+	cl := &http.Client{}
+	cl.Timeout = time.Second
+	hc.Timeout = time.Second
+	h.srv.WriteTimeout = time.Second
+	var s http.Server
+	s.ReadTimeout = time.Second
+	clients := map[string]*http.Client{}
+	clients["a"] = &http.Client{}
+	*hc = http.Client{}
+	cfgs[0].Timeout = time.Second
+	getCfg().Timeout = time.Second
+	http.DefaultClient.Timeout = time.Second
+	_ = http.Transport{IdleConnTimeout: time.Second, TimeoutNote: 1}
+	s.TimeoutNote = 1
+	s.IdleTimeout = time.Second
 }
 `
 	got, err := clockCalls("p.go", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "9: time.Now; 12: time.Sleep; 13: time.After; 14: ctx.WithTimeout; 15: .SetDeadline; 16: Timeout: in a literal; 17: ReadHeaderTimeout: in a literal; 18: busy_timeout; 19: busy_timeout"
+	want := "11: time.Now; 16: time.Sleep; 17: time.After; 18: ctx.WithTimeout; 19: .SetDeadline; 20: Timeout: in a literal; 21: ReadHeaderTimeout: in a literal; 22: busy_timeout; 23: busy_timeout; " +
+		"31: .Timeout set; 32: .Timeout set; 33: .WriteTimeout set; 35: .ReadTimeout set; " +
+		"41: .Timeout set; 42: IdleConnTimeout: in a literal; 44: .IdleTimeout set"
 	if g := strings.Join(got, "; "); g != want {
 		t.Fatalf("found %q\nwant  %q", g, want)
 	}

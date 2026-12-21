@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -148,14 +149,29 @@ func TestRestartSendsItsFirstReportAgain(t *testing.T) {
 	}
 }
 
-// A restart that waits for control ends when the runner is stopped.
+// A restart that waits for control ends when the runner is stopped, and
+// logs no retry once it is stopping.
 func TestRestartWaitEndsWithTheRunner(t *testing.T) {
 	cfg, _, _ := restartWorld(t)
+	var mu sync.Mutex
+	var lines []string
+	cfg.Logf = func(format string, args ...any) {
+		mu.Lock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	tr := &failOnce{fail: func(jobs.RunnerBeat) (*http.Response, error) { cancel(); return nil, runOut{} }}
 	cfg.HTTP = &http.Client{Transport: tr}
 	if _, err := Enroll(ctx, cfg); err == nil {
 		t.Fatal("a restart stopped while it waited for control started")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, l := range lines {
+		if strings.Contains(l, "retrying") {
+			t.Errorf("a stopped restart logged a retry: %q", l)
+		}
 	}
 }
 

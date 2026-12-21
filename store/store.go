@@ -299,7 +299,9 @@ func (s *Store) init() error {
 	last := clock.Now()
 	step := func(name string) {
 		now := clock.Now()
-		s.openSteps = append(s.openSteps, OpenStep{name, now.Sub(last)})
+		// A wall clock set back during the open reads as no time, not a
+		// negative span in the log.
+		s.openSteps = append(s.openSteps, OpenStep{name, max(0, now.Sub(last))})
 		last = now
 	}
 	tx, err := s.w.Begin()
