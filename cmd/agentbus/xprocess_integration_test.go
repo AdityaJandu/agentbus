@@ -158,6 +158,17 @@ type xproc struct {
 	// control is the server process startServerEnv started, for
 	// whileStopped; nil for a server started some other way.
 	control *xControl
+	// logMu guards logs: every stderr line of every process spawned, its
+	// log, for a test that sweeps it.
+	logMu sync.Mutex
+	logs  []string
+}
+
+// logText is every stderr line the processes spawned wrote so far.
+func (x *xproc) logText() string {
+	x.logMu.Lock()
+	defer x.logMu.Unlock()
+	return strings.Join(x.logs, "\n")
 }
 
 // xControl is control's process, and how it was started.
@@ -389,6 +400,9 @@ func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *r
 		for sc.Scan() {
 			line := sc.Text()
 			testchild.Log(t.Logf, tag, line)
+			x.logMu.Lock()
+			x.logs = append(x.logs, line)
+			x.logMu.Unlock()
 			if m := ready.FindStringSubmatch(line); m != nil {
 				select {
 				case got <- m[1]:
@@ -827,7 +841,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
 	// Lists narrowed to named commands: no "*", so a command on no list is
 	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
-	// codex Sandbox turn needs tool:edit allowed (harness codexWalledNoEdit).
+	// codex Sandbox turn needs tool:edit allowed (harness.Refusal).
 	{
 		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
 		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))

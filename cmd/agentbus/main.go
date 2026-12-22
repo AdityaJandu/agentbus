@@ -64,8 +64,10 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/gitmirror"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/logfile"
@@ -1255,6 +1257,30 @@ func start(c config) (*service, error) {
 			svcLog.Printf("secrets.untidy")
 		}
 		acfg.Secrets = secrets
+		// The integrations control keeps (integrations.json in its data
+		// folder); their calls get the secrets above at the edge.
+		ints, err := integration.Open(filepath.Join(c.home, integration.FileName))
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+		acfg.Integrations = ints
+		// The git adapter's mirrors of the integrations' repositories, in
+		// the data folder: control's own, never a person's folder. The
+		// mirrors package gets an os.Root on that folder and opens no path
+		// of its own, so every file it touches is under it.
+		mirrors, err := openMirrors(filepath.Join(c.home, mirrorsDir))
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+		acfg.Mirrors = mirrors
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -2100,6 +2126,29 @@ const subscriptionsDir = "subscriptions"
 // secretsDir is where control's secret store keeps each secret, one file
 // per name (credentials.Files), in its data folder.
 const secretsDir = "secrets"
+
+// mirrorsDir holds the git adapter's mirrors of the integrations'
+// repositories, under control's data folder (package gitmirror).
+const mirrorsDir = "mirrors"
+
+// openMirrors opens the mirrors folder, made when it is not there, as the
+// one os.Root the git adapter works in. It is never closed: the service
+// uses it while it runs.
+func openMirrors(dir string) (*gitmirror.Mirrors, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	m, err := gitmirror.New(root)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return m, nil
+}
 
 // wallFilesDir is where a runner makes each Copy turn's wall files, in its
 // data folder (engine.Config.WallFiles).

@@ -94,7 +94,7 @@ var OwnKeys = map[string]bool{
 	"machine": true, "marked_by": true, "markers": true, "message": true, "model_source": true, "merged_checkpoint": true, "missing": true, "mode": true, "new_mode": true, "old_mode": true,
 	"on": true, "outcome": true, "owner": true, "policy": true, "recovered_from": true, "replay_from": true, "reviews_turn": true, "reviews_workspace": true,
 	"reply_to": true, "request_hash": true, "reset_to": true, "result": true, "resume_id": true, "rules_version": true, "run": true,
-	"runner": true, "secret_source": true, "secret_version": true, "session": true, "sessions": true, "settings": true, "sha256": true,
+	"runner": true, "integration_kind": true, "secret_source": true, "secret_version": true, "session": true, "sessions": true, "settings": true, "sha256": true,
 	"sha256_before": true, "state": true, "theirs_checkpoint": true, "to": true,
 	"turn": true, "turn_kind": true, "turns": true, "unkept": true, "unrecorded": true, "update": true, "workspace": true,
 }

@@ -170,10 +170,12 @@ func (lt *liveTurn) linger() bool {
 // turnEnv is the child's environment: env, or the parent's when env is nil,
 // with none of AgentBus's own variables from the runner's environment
 // (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
-// (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
-// such as a person's exported API key, never passes. A turn gets no
-// address of the service, no PATH entry and no word of who asked in its
-// environment: an agent reaches AgentBus through tools (0.6.12). The run
+// (harness.ToolsKeyEnv) and control's address as its runner reaches it
+// (harness.URLEnv, run.TurnURL) after; an earlier value of either in the
+// runner's environment, such as a person's exported API key, never passes.
+// A turn gets no PATH entry and no word of who asked in its environment: an
+// agent reaches AgentBus through tools (0.6.12), and joins a path the API
+// hands it, such as an integration's remote, to its address (2026-12-21). The run
 // also sets the turn's tag (proctag) after: its own turn and workspace,
 // never its runner's. A command line AgentBus runs gets no AGENTBUS_*
 // variable but its tag (commandEnv).

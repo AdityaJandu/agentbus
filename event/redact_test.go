@@ -61,6 +61,8 @@ var keptFields = map[string][]string{
 		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package",
 		// A secret's name, never its value.
 		"Secret",
+		// An integration's name, a package's (packages.NameShape).
+		"Integration",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
@@ -73,6 +75,8 @@ var keptFields = map[string][]string{
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
 		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
+		// What an integration's call does: tool:read, tool:send or tool:delete.
+		"IntegrationKind",
 		// Permission bits AgentBus writes as four octal digits.
 		"Previewed.Files.OldMode", "Previewed.Files.NewMode",
 		// Why no diff could be made: fixed wording (workspace.DiffsNoGit).

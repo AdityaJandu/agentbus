@@ -92,6 +92,7 @@ var secretRoutes = []route{
 			"Model keys are secrets of kind model: model/anthropic (claude's access api), model/openai (codex's), model/gemini (agy's), model/openrouter (access openrouter) and model/xai (the xai provider). " +
 			"Control's relay sends each agent's model calls with its key, which the agent never holds (it gets a placeholder); a turn whose key is not set is refused before it starts with the name to set. A key is used only for its own vendor's host. " +
 			"The cockpit's Keys tab reads whether each is set from api_keys in GET /api/v0/subscriptions too. " +
+			"An integration's secret, integration/<name>, is used by its integration (POST /api/v0/integrations): set while that integration is kept, it binds the integration to the new version, so a call started before the set is refused and one after takes the new value. " +
 			"The reply is the secret's status, with its new version, which ETag also carries. An API key or a Direct agent's turn only.",
 		body:    SecretInput{},
 		headers: secretWriteHeaders,
@@ -243,15 +244,33 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An integration's secret, set while the integration is kept, binds it
+	// to the new version (integration.Record.SecretVersion), in one step
+	// with the set: no remove or add of the integration comes between. The
+	// lock is taken inside withLive, in the order an add and a remove take
+	// them.
+	integ, isInteg := strings.CutPrefix(n.String(), "integration/")
 	var s credentials.Status
+	var bindErr error
 	err = a.withLive(r, func() error {
+		if isInteg {
+			a.toolsMu.Lock()
+			defer a.toolsMu.Unlock()
+		}
 		var err error
 		s, err = a.cfg.Secrets.Set(n, v, credentials.Write{By: actorOf(r), Expect: expect})
+		if err == nil && isInteg {
+			bindErr = a.cfg.Integrations.Bind(integ, s.Version)
+		}
 		return err
 	})
 	a.forgetKeyModels(n)
 	if err != nil {
 		secretWriteFailed(w, err)
+		return
+	}
+	if bindErr != nil {
+		writeError(w, http.StatusInternalServerError, "the secret was set, but the integration "+integ+" could not be bound to it: its calls are refused until the secret is set again, or the integration removed and added again")
 		return
 	}
 	w.Header().Set("ETag", strconv.Quote(s.Version))

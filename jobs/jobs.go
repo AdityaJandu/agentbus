@@ -915,9 +915,10 @@ func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*sett
 		if err != nil {
 			return nil, err
 		}
-		// Only a Sandbox turn runs under the person's rules. Every other turn
-		// (Copy, Direct) runs under no rules, kept and pinned as their own
-		// version, so its token is decided by what the turn runs under.
+		// Only a Sandbox turn runs under the person's allow and ask lists.
+		// Every other turn (Copy, Direct) runs under settings.NoRules (all
+		// allowed, the forbids kept), pinned as their own version, so its
+		// token is decided by what the turn runs under.
 		if !queue.RulesApply(j.Kind, j.Spec) {
 			now.Permissions, now.PermissionsVersion = settings.NoRules(now.Permissions)
 		}

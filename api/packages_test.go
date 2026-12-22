@@ -55,7 +55,7 @@ func TestPackagesListAndRead(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
 	var list PackageList
-	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 2 {
+	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 3 || list.Packages[2].Kind != "integration" {
 		t.Fatalf("list: %d %+v", code, list)
 	}
 	lead := list.Packages[0]
@@ -148,7 +148,7 @@ func TestPackagesCheck(t *testing.T) {
 	}
 	// Nothing was stored: the list is as it was.
 	var list PackageList
-	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 2 {
+	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 3 {
 		t.Fatalf("the check stored something: %+v", list)
 	}
 }

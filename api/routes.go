@@ -453,7 +453,7 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/workspaces", op: "createWorkspace", action: run.ActWorkspaceCreate,
 		tag:     "Workspaces",
 		summary: "Create a workspace",
-		doc: "Create a workspace: where turns run. Send folder (an absolute path, or ~/... on the folder's machine) or folder_ref, optionally machine, and mode (copy by default: turns run in a copy of the folder behind a wall, with no permission rules; sandbox: the same, under the permission rules; direct: in the folder as it is). A body that sends sandbox, the switch from before mode, is refused with 400 like any unknown field. The reply names the workspace; create a session in it (POST /api/v0/sessions), then run the session's turns.\n\n" +
+		doc: "Create a workspace: where turns run. Send folder (an absolute path, or ~/... on the folder's machine) or folder_ref, optionally machine, and mode (copy by default: turns run in a copy of the folder behind a wall, under the forbid rules only; sandbox: the same, under all the permission rules; direct: in the folder as it is, under the forbid rules only). A body that sends sandbox, the switch from before mode, is refused with 400 like any unknown field. The reply names the workspace; create a session in it (POST /api/v0/sessions), then run the session's turns.\n\n" +
 			"A typed folder (folder, or folder in folders) is checked on its machine first: the request answers 202 at once with the check, a folder.check machine action (GET /api/v0/machine-actions/{id} reads it, and its result names the workspace from the start), and the workspace it names is made once its machine's runner has registered every typed folder, keeping only their references. The machine is the one named, or else the only machine online; 503 when that machine, or every machine, is offline, and 400 with no machine named while several are online, naming each (name and id) so the caller can pass machine. agentbus up and server answer alike: up's own runner is one machine among them. A folder_ref with no machine is on the one machine whose report lists it. " +
 			"With idempotency_key a retry returns the same workspace (201) once made, the same check (202) while it runs, or its refusal (400), and makes nothing new.\n\n" +
 			"Send folders_of instead of a folder to make a new workspace of another workspace's folders (your own turn's by default): the person's folders, never that workspace's copy. With agent, the workspace takes that saved agent's mode, narrowed to your turn's when it is wider; start_agent sends both.\n\n" +
@@ -1024,12 +1024,17 @@ var routes = slices.Concat([]route{
 			"Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, apiKeyRoutes, []route{modelsRoute})
+}, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
 
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.
 func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 	want, got := strings.Split(rt.path, "/"), strings.Split(p, "/")
+	if last := len(want) - 1; want[last] == "{path}" && len(got) > len(want) {
+		// {path}, last: one or more parts, kept whole (an integration's
+		// pass-through, integrations.go).
+		got = append(got[:last], strings.Join(got[last:], "/"))
+	}
 	if len(want) != len(got) {
 		return "", nil, false
 	}
@@ -1050,6 +1055,14 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 				vals = map[string]string{}
 			}
 			vals[strings.Trim(w, "{}")] = got[i]
+		case w == "{path}":
+			if got[i] == "" {
+				return "", nil, false
+			}
+			if vals == nil {
+				vals = map[string]string{}
+			}
+			vals["path"] = got[i]
 		case w == "{call}" || w == "{n}" || w == "{message}":
 			if (w != "{n}" && !sessionID.MatchString(got[i])) || (w == "{n}" && !pieceNumber.MatchString(got[i])) {
 				return "", nil, false

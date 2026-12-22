@@ -92,6 +92,12 @@ func TestPackageLayers(t *testing.T) {
 		// any text, and the Sender sends no AgentBus token to a vendor.
 		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs"}, jobSide...)},
+		// integration, the integrations block, uses credentials (the one
+		// place a secret goes on a call) and redact, and nothing of the
+		// turn, queue, record or folder side: it is control's edge to
+		// another service.
+		{[]string{"integration"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "toolreg", "packages"}, jobSide...)},
 		// models, the lists of models control reads, uses nothing of the
 		// module.
 		{[]string{"models"}, anything},
@@ -127,6 +133,10 @@ func TestPackageLayers(t *testing.T) {
 		// clock, the one way product code reads the time, uses nothing of
 		// the module, so every package may use it.
 		{[]string{"clock"}, anything},
+		// gitmirror, the git adapter, uses nothing of the module: it names
+		// a remote, a credential handle (an HTTP client the edge makes)
+		// and the rules, never a host or a secret.
+		{[]string{"gitmirror"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -158,7 +168,7 @@ func TestPackageLayers(t *testing.T) {
 var anything = []string{"*"}
 
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration", "gitmirror"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data
@@ -174,6 +184,9 @@ var touchCalls = map[string][]string{
 	// The same calls through x/sys, which a package may use in place of
 	// syscall (the login's terminal opens /dev/ptmx that way).
 	"golang.org/x/sys/unix": {"Exec", "Open", "Openat", "Stat", "Lstat", "Unlink", "Rmdir", "Mkdir", "Rename", "Renameat", "Clonefile", "Clonefileat"},
+	// A folder go-git's storage reads and writes by its path. go-billy on
+	// an os.Root (osfs.FromRoot) opens no path, and is not one.
+	"github.com/go-git/go-billy/v6/osfs": {"New"},
 }
 
 // controlAllowed are "file function package.call" in control packages that
@@ -202,6 +215,12 @@ var controlAllowed = []string{
 	"credentials/secrets.go Files.temp os.Chmod",
 	"credentials/secrets.go Files.temp os.CreateTemp",
 	"credentials/secrets.go Files.temp os.Remove",
+	// The integrations control keeps: integrations.json in its data
+	// folder, written whole by rename (integration.Store).
+	"integration/store.go Open os.ReadFile",
+	"integration/store.go Store.save os.CreateTemp",
+	"integration/store.go Store.save os.Rename",
+	"integration/store.go Store.save os.Remove",
 	"settings/files.go Files.write filepath.EvalSymlinks",
 	"settings/files.go Files.write os.CreateTemp",
 	"settings/files.go Files.write os.Remove",
@@ -214,6 +233,47 @@ var controlAllowed = []string{
 	"store/store.go Open os.OpenFile",
 	// The record's size: its file and write-ahead log.
 	"store/size.go Store.Size os.Stat",
+	// None for the git adapter (gitmirror): it opens no path. The command
+	// hands it an os.Root on the mirrors folder of the data folder
+	// (cmd/agentbus, openMirrors), and every file it touches is through
+	// that root, which refuses a name that leaves it.
+}
+
+// Only the git adapter speaks git: no package but gitmirror imports go-git,
+// its tests neither (his rule, 2026-12-21: one adapter, never git code
+// spread through the core). The rule must see gitmirror's own imports.
+func TestOnlyGitMirrorImportsGoGit(t *testing.T) {
+	t.Parallel()
+	seen := false
+	for _, pkg := range packagesUnder(t, ".") {
+		dir := filepath.Join(root(t), filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(pkg, module), "/")))
+		for _, goos := range []string{"linux", "darwin"} {
+			ctx := gobuild.Default
+			ctx.GOOS = goos
+			ctx.BuildTags = []string{"integration"}
+			bp, err := ctx.ImportDir(dir, 0)
+			if err != nil {
+				var none *gobuild.NoGoError
+				if errors.As(err, &none) {
+					continue
+				}
+				t.Fatalf("%s: %v", pkg, err)
+			}
+			for _, imp := range slices.Concat(bp.Imports, bp.TestImports, bp.XTestImports) {
+				if !strings.HasPrefix(imp, "github.com/go-git/") {
+					continue
+				}
+				if pkg == module+"/gitmirror" {
+					seen = true
+					continue
+				}
+				t.Errorf("%s imports %s: only gitmirror, the git adapter, speaks git", strings.TrimPrefix(pkg, module+"/"), imp)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("gitmirror imports no go-git: the rule sees nothing")
+	}
 }
 
 // Control never touches a person's folder: no control package calls a

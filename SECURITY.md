@@ -146,6 +146,23 @@ remove them. They hold a key in plain text: remove them once the new keys
 work.
 
 
+## Integrations' git
+
+An integration's git form (GitHub's) is served to a turn from a mirror control keeps in the `mirrors`
+folder of its data folder: control fetches and pushes with the integration's secret, and the turn talks
+only to the mirror. No header, message or report of the service's reaches the turn. The repository's
+own content (its files, commits, branch and tag names) is the repository's data and reaches the turn as
+it is: a token committed into the repository is not hidden, and a report of one is out of scope. A push
+is received into a staging store of its own, which is read only to run the rules and to push to the
+service, and removed however the push ends. The mirror is written only by fetching from the service, so
+it holds what the service holds: no turn can fetch from it what a push brought and the service never got.
+
+A known limit: go-git decodes a pack in memory, and AgentBus cannot bound that inside go-git. One first
+clone of a 108 MB repository of 20 000 commits peaked at 1.0 GB on control (measured 2026-12-21). At
+most four mirror operations run at once, and a push held for a person holds no memory of go-git's, so
+the worst case is about four such operations; a larger repository costs more, and a report that a large
+repository uses much memory on control is not a vulnerability.
+
 ## Out of scope, and welcome as public issues and PRs
 
 - **Getting a command past Forbid or Ask** by wrapping it or writing it another way. The rules

@@ -395,6 +395,15 @@ var agentRefusals = map[string]string{
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,
+	// A push through an integration that the edge refuses: a ref other than
+	// the branches its package names, a delete or a non-fast-forward. The
+	// owner's rules for that integration, set in its package.
+	`API.integrationHTTP: refused.Why`: limBrake,
+	// A turn's token, a Direct agent's too, never adds, changes or removes
+	// an integration: its endpoint, its tools and their checks bound where
+	// the secret goes and what a call may do with it, so a turn that used
+	// it would take its own brakes off (his decision, 2026-12-21).
+	`API.integrationPerson: integrationTurnRefused`: limOwn,
 	// Sessions and workspaces.
 	`API.openSession: turnWorkspaceRefused`:                                    limWhere,
 	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach

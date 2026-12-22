@@ -1129,9 +1129,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		return nil, e.unusable(t.harness, reason, err)
 	}
-	// Only a Sandbox turn runs under the person's rules: they are what
-	// Sandbox adds. Every other turn (Copy, Direct) runs under no rules
-	// (settings.NoRules): control pinned them for a job's turn, and a turn
+	// Only a Sandbox turn runs under the person's allow and ask lists: they
+	// are what Sandbox adds. Every other turn (Copy, Direct) runs under
+	// settings.NoRules, every command and tool allowed and the forbid list
+	// kept: control pinned them for a job's turn, and a turn
 	// this service starts takes them here. They are kept under their own
 	// version, which the turn's token names, so the gateway and control's
 	// tool gate decide by the same rules.
@@ -1191,9 +1192,14 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	cmd.Env = setEnv(cmd.Env, l.SetEnv)
 	// Every agent's CLI gets the turn's key in its environment, whatever the
 	// CLI: one rule (harness.ToolsKeyEnv). Its tool server client reads it
-	// there.
+	// there. Beside it, control's address (harness.URLEnv), as this runner
+	// reaches control: a path the API hands the turn, such as an
+	// integration's remote, is joined to it.
 	if !noModel && childTok != "" {
 		cmd.Env = setEnv(cmd.Env, []string{harness.ToolsKeyEnv + "=" + childTok})
+		if u := TurnURL(apiURL); u != "" {
+			cmd.Env = setEnv(cmd.Env, []string{harness.URLEnv + "=" + u})
+		}
 	}
 	// The host's own environment, before e.home swaps in a clean session home:
 	// Copy mode hides the CLI's real login file, which sits under the host HOME,
@@ -1435,11 +1441,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// and a command allowed once on an earlier card run this turn only. For
 	// claude and codex alike (gateway/guard.go, gateway/approvals.go); a harness
 	// whose format the guard does not read refuses a turn with forbid or ask
-	// (Harness.Refuse). Only a Sandbox turn is guarded: Copy and Direct have
-	// no rules.
-	if t.sandbox {
-		e.turnRules.set(t.session, t.id, perm.Allow, perm.Ask, perm.Forbid, t.allowOnce)
-	}
+	// (Harness.Refuse). Every turn is guarded: a Copy or Direct turn runs
+	// under settings.NoRules, which allow every command but keep the
+	// person's forbid list, since a forbid applies in every mode.
+	e.turnRules.set(t.session, t.id, perm.Allow, perm.Ask, perm.Forbid, t.allowOnce)
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
 	// replacement (Info.Replacements; Args hides the whole tools).
@@ -1575,7 +1580,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
 			State: state, Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own
-		// permission checks are off in Copy only, which has no rules.
+		// permission checks are off in Copy only, which allows all but its
+		// forbids (the gateway's guard refuses those).
 		spec.InWall = true
 		spec.NoChecks = !t.sandbox
 	}
@@ -1612,8 +1618,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 	}
 	// A setting the harness has no way to keep refuses the turn, before
-	// anything is stored (harness.Harness.Refuse).
-	if why := h.Refuse(spec); why != "" {
+	// anything is stored: the one check, for every harness and mode
+	// (harness.Refusal).
+	if why := harness.Refusal(h, spec); why != "" {
 		e.cfg.Logf("run.refused agent=%s reason=harness_setting", t.harness)
 		return nil, refuse(http.StatusBadRequest, why)
 	}

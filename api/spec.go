@@ -48,6 +48,7 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
 	"What it may do is its policy, read from its turn's job: the same policy its wall comes from. A Direct turn acts as its owner, with no exception: it manages AgentBus as the owner does, the settings, saved agents, keys and approvals included, in every workspace; Agents may apply and the cost cap still hold it. " +
 	"A Copy or Sandbox turn may do what its owner may, narrowed by three things only: it reaches its own workspace and the workspaces its session made, and never applies; " +
@@ -104,7 +105,10 @@ var (
 	docReadBrakes     = "A turn token may read this too. Only the owner changes it."
 	docTools          = "A turn token may call this: its list holds the tools its turn may call under permissions (none of them when tool:* is refused), " +
 		"and each call is checked by the operation it names."
-	docSession = "A turn token may call this for a session it may read. " + turnReads
+	// docIntegrationHTTP: a turn passes an integration's path as its rules
+	// decide its name (integrations.go).
+	docIntegrationHTTP = "A turn token may call this when its rules allow the path by its name, <integration>_<path name>; ask holds it for a person, forbid refuses it. An API key's call is the owner's own and is not held to the rules. "
+	docSession         = "A turn token may call this for a session it may read. " + turnReads
 )
 
 // turnTokenDoc is what an operation adds to its description for an agent
@@ -127,6 +131,10 @@ var turnTokenDoc = map[string]string{
 	"listAgents":       docAnyRead,
 	"getAgent":         docAnyRead,
 	"listPackages":     docAnyRead,
+	"listIntegrations": docAnyRead,
+	"getIntegration":   docAnyRead,
+	"integrationGet":   docIntegrationHTTP,
+	"integrationPost":  docIntegrationHTTP,
 	"getPackage":       docAnyRead,
 	"checkPackage":     docAnyRead,
 	"listHarnesses":    docAnyRead,
@@ -670,6 +678,11 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("message").
 				WithDescription("A message's id (m_ and 16 hex digits), as POST /api/v0/turns named it in message.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
+		}
+		if strings.Contains(rt.path, "{path}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("path").
+				WithDescription("A path of the integration's service, one or more parts with their slashes, such as octo/repo.git/info/refs. Only the paths the integration lists are passed.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		if strings.Contains(rt.path, "{n}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("n").

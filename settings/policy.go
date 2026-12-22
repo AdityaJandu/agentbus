@@ -550,20 +550,26 @@ func checkCommand(c string) error {
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
-// NoRules are p as a turn with no permission rules runs under it, and their
-// version: every turn but a Sandbox one. Permission rules apply only in
-// Sandbox (his design, DESIGN_one_wall.md: Direct and Copy have none; his
-// call 2026-11-30 for Direct). Copy's one promise, the person's code changed
-// only through review and Apply, is the wall's to keep; Direct promises
-// nothing. So nothing waits for a person's yes. Every command ("*", which agy
-// and OpenCode read for their own shell) and every tool (tool:*: edits,
-// subagents, the tool server) is allowed. The agent's API rules, the limits
-// and the rest stay. Control pins these on such a turn's attempt and the
-// runner starts the turn with them, so the gateway and control's tool gate
-// decide by the same rules (found in review 2026-11-28: the gate read the
-// person's rules while the runner had dropped them).
+// NoRules are p as a Copy or Direct turn runs under it, and their version:
+// every turn but a Sandbox one. Sandbox adds the person's allow and ask
+// lists (his design, DESIGN_one_wall.md; his call 2026-11-30 for Direct):
+// in Copy and Direct every command ("*", which agy and OpenCode read for
+// their own shell) and every tool (tool:*: edits, subagents, the tool
+// server) is allowed, and nothing waits for a person's yes. The forbid list
+// stays: a forbid applies in every mode, so the mode's default widens what
+// is allowed and never takes a forbid away (his decision, 2026-12-21: policy
+// alone decides whether an agent may use a tool, and forbid wins; found in
+// review: a Copy turn called an integration tool its person forbade). The
+// agent's API rules, the limits and the rest stay. Control pins these on
+// such a turn's attempt and the runner starts the turn with them, so the
+// gateway and control's tool gate decide by the same rules (found in review
+// 2026-11-28: the gate read the person's rules while the runner had dropped
+// them).
 func NoRules(p Policy) (Policy, Version) {
 	// Empty, not nil: a nil list reads back as the default one.
-	p.Allow, p.Ask, p.Forbid = []string{"*", "tool:*"}, []string{}, []string{}
+	p.Allow, p.Ask = []string{"*", "tool:*"}, []string{}
+	if p.Forbid == nil {
+		p.Forbid = []string{}
+	}
 	return p, policyVersion(p)
 }

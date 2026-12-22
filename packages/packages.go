@@ -9,8 +9,8 @@
 // framework keeps no copy of a package.
 //
 // One check (Parse, and CheckFile for a file of the registry) serves the API's routes, the loader of the
-// built-ins and the registry's CI (agentbus packages check). This slice
-// knows the agent kind only: integration and program are refused by name.
+// built-ins and the registry's CI (agentbus packages check). It knows the
+// agent and integration kinds: program is refused by name.
 package packages
 
 import (
@@ -40,7 +40,7 @@ const MaxTitle = 100
 // role is its spec's description, bounded by agents.MaxDescription.
 const MaxDescription = 16 << 10
 
-// The kinds a package may be. Only KindAgent is supported in this slice.
+// The kinds a package may be. KindProgram is refused by the check.
 const (
 	KindAgent       = "agent"
 	KindIntegration = "integration"
@@ -73,13 +73,13 @@ const SourceBuiltin = "builtin"
 // Package is one package. Source is set by control, never by its writer.
 type Package struct {
 	Package     string         `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
-	Kind        string         `json:"kind" doc:"What adding it creates: agent. integration and program are kinds of later releases, refused by the check today."`
+	Kind        string         `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations). program is a kind of a later release, refused by the check today."`
 	Version     int            `json:"version" doc:"A whole number from 1, one up per change of the package."`
 	Title       string         `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
 	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
 	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. Absent: it takes none."`
 	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. No other expression, and no field that could hold a secret: key_env too is the caller's to send."`
+	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name, title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete) and http (endpoint, auth, user, paths), where any string may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin, bundled into this release from the registry repository."`
 }
 
@@ -300,9 +300,9 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, r
 	}
 	switch p.Kind {
-	case KindAgent:
-	case KindIntegration, KindProgram:
-		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent packages only", p.Kind)
+	case KindAgent, KindIntegration:
+	case KindProgram:
+		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent and integration packages only", p.Kind)
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
@@ -342,7 +342,11 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, refuse("spec", "must be an object: the body of the %s's create request", p.Kind)
 	}
 	p.Spec = sm
-	if r := checkAgent(p); r != nil {
+	check := checkAgent
+	if p.Kind == KindIntegration {
+		check = checkIntegration
+	}
+	if r := check(p); r != nil {
 		return Package{}, r
 	}
 	return p, nil

@@ -123,8 +123,7 @@ func testRunArgs(args []string) bool {
 // fakeAPI is the service's address, as the fake agent's harness was given its
 // tool server (claude's --mcp-config, codex's -c url or opencode's run
 // config), and the turn's own key from its environment (harness.ToolsKeyEnv),
-// which every agent's CLI gets. A turn's environment holds no AGENTBUS_URL
-// since 0.6.12. The fake calls the API over HTTP with that key, as its tool
+// which every agent's CLI gets. The fake calls the API over HTTP with that key, as its tool
 // server client would: its rights are the key's either way.
 func fakeAPI() (base, tok string) {
 	const server = "/api/v0/mcp"
@@ -769,6 +768,19 @@ func fakeAgent() {
 			os.WriteFile(p, []byte(c), 0o644)
 		}
 	}
+	// With ABTEST_FAKE_PUSH, a path of control's API that is a git remote
+	// (an integration's remote and "<owner>/<repo>.git"): the turn joins it
+	// to control's address in its environment (harness.URLEnv), clones it
+	// with its own key (harness.ToolsKeyEnv) as git's bearer, commits a file
+	// and pushes to refs/heads/agent/env, in a folder of its own temp
+	// folder. "<exit code>\n<git's output>" goes to ABTEST_FAKE_PUSH_OUT.
+	if remote := os.Getenv("ABTEST_FAKE_PUSH"); remote != "" {
+		code, out := fakePush(os.Getenv(harness.URLEnv)+remote, os.Getenv(harness.ToolsKeyEnv))
+		if p := os.Getenv("ABTEST_FAKE_PUSH_OUT"); p != "" {
+			os.WriteFile(p+".tmp", []byte(strconv.Itoa(code)+"\n"+out), 0o600)
+			os.Rename(p+".tmp", p)
+		}
+	}
 	// A run keeps the child's output out of every reply, so it reports through a file: its
 	// arguments, environment and folder.
 	if p := os.Getenv("ABTEST_FAKE_OUT"); p != "" {
@@ -1238,4 +1250,47 @@ func fakeFollowUp(body string, reply []byte) string {
 		map[string]any{"role": "user", "content": results})
 	out, _ := json.Marshal(req)
 	return string(out)
+}
+
+// fakePush clones remote with tok as git's bearer, commits pushed.txt and
+// pushes it to refs/heads/agent/env, as an agent's shell would through an
+// integration's remote. It gives git's exit code (-1 when it could not
+// start) and its output.
+func fakePush(remote, tok string) (int, string) {
+	dir, err := os.MkdirTemp("", "fakepush")
+	if err != nil {
+		return -1, "no temp folder"
+	}
+	defer os.RemoveAll(dir)
+	auth := []string{"-c", "http.extraHeader=Authorization: Bearer " + tok}
+	var log strings.Builder
+	git := func(in string, args ...string) int {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=fake", "-c", "user.email=fake@example.invalid",
+			"-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = in
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.CombinedOutput()
+		log.Write(out)
+		if err != nil {
+			if x, ok := err.(*exec.ExitError); ok {
+				return x.ExitCode()
+			}
+			return -1
+		}
+		return 0
+	}
+	work := filepath.Join(dir, "w")
+	if c := git(dir, append(auth, "clone", "-q", remote, work)...); c != 0 {
+		return c, log.String()
+	}
+	if os.WriteFile(filepath.Join(work, "pushed.txt"), []byte("pushed by the turn\n"), 0o644) != nil {
+		return -1, "write"
+	}
+	if c := git(work, "add", "-A"); c != 0 {
+		return c, log.String()
+	}
+	if c := git(work, "commit", "-q", "-m", "from the turn"); c != 0 {
+		return c, log.String()
+	}
+	return git(work, append(auth, "push", "-q", remote, "HEAD:refs/heads/agent/env")...), log.String()
 }

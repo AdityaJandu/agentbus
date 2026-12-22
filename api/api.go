@@ -35,6 +35,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/staysup/agentbus/gitmirror"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -153,6 +155,18 @@ type Config struct {
 	// from which POST /api/v0/agents makes an agent with from: the
 	// built-ins this binary carries (packages.Builtin). Nil serves none.
 	Packages *packages.Set
+
+	// Integrations are the integrations control keeps (integrations.go).
+	// Nil: the integrations routes answer 404 and none is served.
+	Integrations *integration.Store
+	// Mirrors are the git adapter's mirrors of the integrations' git
+	// repositories, in the data folder (package gitmirror). Nil: no git
+	// form is served.
+	Mirrors *gitmirror.Mirrors
+	// IntegrationVia, when set, is the Sender that carries the
+	// integrations' keyed calls in place of the default one. Only a test
+	// sets it.
+	IntegrationVia *credentials.Sender
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -304,7 +318,7 @@ func New(cfg Config) (*API, error) {
 			return nil, fmt.Errorf("api: default app %s: %s", app.Name, why)
 		}
 	}
-	a.rebuildTools()
+	a.syncIntegrations(cfg.Integrations.List())
 	for _, h := range cfg.Hosts {
 		a.hosts = append(a.hosts, h+":"+cfg.Port)
 	}
@@ -352,6 +366,13 @@ func bodyLimit(r *http.Request) int64 {
 	case p == jobs.PackPath:
 		// Many small blobs, streamed to disk (package jobs).
 		return blobs.MaxPackBody
+	case isIntegrationGit(p):
+		// A push through an integration's git form: its pack, streamed
+		// into the mirror (gitmirror, which bounds it unpacked too).
+		return gitmirror.MaxRequest
+	case isIntegrationHTTP(p):
+		// A pass-through's body, held whole (integration.Body).
+		return integration.MaxHTTPBody
 	case strings.HasPrefix(p, "/api/v0/runner/"):
 		// The runner protocol: a finish carries a result with the reply,
 		// and a record batch a turn's events.
@@ -394,7 +415,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
 	if r.ContentLength != 0 {
 		wait := a.cfg.BodyTimeout
-		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath {
+		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath || isIntegrationHTTP(r.URL.Path) || isIntegrationGit(r.URL.Path) {
 			wait = BlobTimeout
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))

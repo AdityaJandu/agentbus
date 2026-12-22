@@ -834,8 +834,9 @@ func WallOf(kind string, spec Spec) string {
 }
 
 // RulesApply says a job of kind with spec runs under the person's
-// permission rules: only a Sandbox turn does (TurnMode). Every other turn,
-// Copy and Direct, runs under no rules (settings.NoRules).
+// permission rules, allow and ask too: only a Sandbox turn does (TurnMode).
+// Every other turn, Copy and Direct, runs under settings.NoRules: all
+// allowed but the person's forbids, which apply in every mode.
 func RulesApply(kind string, spec Spec) bool {
 	return TurnMode(kind, spec) == ModeSandbox
 }
