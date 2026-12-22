@@ -124,8 +124,9 @@ and every review checks against it. The rules below say how they apply to this c
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
   like), but the few its own data folder needs, listed in `controlAllowed`. That list only
   shrinks: an entry no call needs fails the test.
-- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/` and `settings/`
-  import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
+- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/`, `settings/` and
+  `tokenshape/` (the shapes of AgentBus's tokens, which the gateway's guard and the secret store's
+  Sender both check) import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
   `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import nothing from `run/`,
   `workspace/`, `queue/`, `jobs/` or `runner/`; `run/` imports nothing from the queue side;
   `agents/` (the saved agents) may use `run/`, never the queue side or `workspace/`;

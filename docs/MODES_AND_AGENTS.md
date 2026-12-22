@@ -129,15 +129,18 @@ later reads that login signed out, the agent's turn ends and names the line to s
 To put the agent back on your login, save it with `home: person`. A login stays on the machine
 where it was signed in.
 
-An agent can use an API key instead. Paste it once in Settings, Keys: an OpenRouter key
-for any OpenRouter model, or the vendor's own key (Anthropic for Claude Code, OpenAI for Codex,
-Gemini for Antigravity). AgentBus adds it only to that vendor's model calls. It never shows it again
-or gives it to an agent. **Replace** and **Remove** change it. An agent's **access** says which it
+An agent can use an API key instead. Set it once as a secret: an OpenRouter key
+(`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude
+Code, `model/openai` for Codex, `model/gemini` for Antigravity). Set it with
+`PUT /api/v0/secrets/model/<name>`, the body `{"value": "..."}` and the header `If-None-Match: *`.
+To replace it, or to remove it with `DELETE`, send `If-Match: "<version>"`, in quotes, with the
+version `GET /api/v0/secrets` lists. AgentBus adds it only
+to that vendor's model calls. It never shows it again or gives it to an agent. An agent's **access** says which it
 uses:
 
 - `subscription`: the tool's own login on the machine that runs the turn. The model is optional.
 - `openrouter`: an OpenRouter key. The model is required, in OpenRouter's naming.
-- `api`: the vendor's own API key set in Settings. The model is optional.
+- `api`: the vendor's own API key, the secret `model/<name>`. The model is optional.
 
 OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on an OpenRouter key
 (`openrouter`) or an xAI key; its own sign-in is not used yet.
@@ -145,7 +148,7 @@ OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on
 ## Use any model
 
 Claude Code can run on any model OpenRouter offers. The agent is still Claude Code; only the model
-behind it changes. Add an OpenRouter key in Settings, Keys. Then add a Claude Code agent
+behind it changes. Set an OpenRouter key (`model/openrouter`). Then add a Claude Code agent
 with access `openrouter` and a model id in OpenRouter's naming, such as `openai/gpt-oss-120b` (GPT)
 or `deepseek/deepseek-v4.1-flash` (DeepSeek). Start a session with it as in the Quickstart. To have
 another model check the work, add a second such agent with another model id, and ask the first

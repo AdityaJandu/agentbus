@@ -36,8 +36,8 @@ import (
 // Access kinds: how a harness reaches its model.
 const (
 	Subscription = "subscription" // the harness's own sign-in
-	OpenRouter   = "openrouter"   // an OpenRouter key, set in Settings or from an environment variable
-	API          = "api"          // the vendor's own API key, set in Settings (Info.APIKey)
+	OpenRouter   = "openrouter"   // an OpenRouter key, the secret model/openrouter
+	API          = "api"          // the vendor's own API key, the secret model/<name> (Info.APIKey)
 	None         = "none"         // no model at all: a harness with Info.NoModel
 )
 
@@ -414,11 +414,11 @@ func (i Info) Plain(line string) string {
 	return line
 }
 
-// APIKey is the vendor API a harness's access "api" reaches with a key set in
-// Settings.
+// APIKey is the vendor API a harness's access "api" reaches with a key: the
+// secret model/<Name> of control's secret store.
 type APIKey struct {
-	// Name is the key's name in Settings and in its API path, such as
-	// anthropic (PUT /api/v0/subscriptions/anthropic/key). One key serves
+	// Name is the key's name, the second part of its secret's, such as
+	// anthropic (PUT /api/v0/secrets/model/anthropic). One key serves
 	// every harness that names it.
 	Name string
 	// Label is its name for a screen, such as Anthropic API key.

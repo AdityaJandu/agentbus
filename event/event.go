@@ -587,7 +587,7 @@ type Event struct {
 	// Secret, SecretSource and SecretVersion, on secret.set and
 	// secret.removed: the secret's name, the store that keeps it and the
 	// version a set made. Never its value.
-	Secret        string `json:"secret,omitempty" doc:"On secret.set and secret.removed: the secret's name, kind/name, such as model/anthropic. Never its value."`
+	Secret        string `json:"secret,omitempty" doc:"On secret.set and secret.removed: the secret's name, kind/name, such as model/anthropic. On model.requested: the secret control's relay sends the call with, such as model/openrouter. Never its value."`
 	SecretSource  string `json:"secret_source,omitempty" doc:"On secret.set and secret.removed: the store that keeps the secret: control, its own store in its data folder."`
 	SecretVersion string `json:"secret_version,omitempty" doc:"On secret.set: the version the set made, as GET /api/v0/secrets lists it. Nothing of the value."`
 	// ModelSource, on turn.started: why the turn runs its model, bound by
