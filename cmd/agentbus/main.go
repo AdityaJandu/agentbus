@@ -142,7 +142,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// Two folders, one per part: control's data folder (AGENTBUS_HOME,
 	// dataFolder), which a runner never reads, and the runner's own
 	// (AGENTBUS_RUNNER_HOME, runnerFolder).
-	isRunner := args[0] == modeRunner || args[0] == "join" || args[0] == "login"
+	isRunner := args[0] == modeRunner || args[0] == "join" || args[0] == "login" || args[0] == "logout"
 	home := ""
 	if !isRunner {
 		h, err := dataFolder(getenv)
@@ -313,15 +313,18 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// sleeps or a control that stalls does.
 	c.clockSkewFile = getenv("AGENTBUS_TEST_CLOCK_SKEW_FILE")
 	// Env only, like the skew: a cross-process test sets the free space its
-	// runner reports for its folder's disk, in bytes, so the low mark can be
-	// tested without filling a disk. The total stays the disk's own.
+	// runner reports for its folder's disk, in bytes, so the marks can be
+	// tested without filling a disk. The total stays the disk's own. A
+	// number holds for the runner's life; the absolute path of a file that
+	// holds one is read at every reading, so a test moves it while the
+	// runner runs, as AGENTBUS_TEST_CLOCK_SKEW_FILE does the clock.
 	if b := getenv("AGENTBUS_TEST_DISK_FREE"); b != "" {
-		n, err := strconv.ParseInt(b, 10, 64)
-		if err != nil || n < 0 {
-			own.Printf("AGENTBUS_TEST_DISK_FREE must be a number of bytes, 0 or more")
+		free, ok := testDiskFree(b)
+		if !ok {
+			own.Printf("AGENTBUS_TEST_DISK_FREE must be a number of bytes, 0 or more, or the absolute path of a file that holds one")
 			return 1
 		}
-		c.diskFree = &n
+		c.diskFree = free
 	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
@@ -524,8 +527,9 @@ type config struct {
 	// every reading, so a test moves it while control runs.
 	clockSkewFile string
 	// diskFree, when set, is the free space the runner reports for its
-	// folder's disk (AGENTBUS_TEST_DISK_FREE): tests only.
-	diskFree *int64
+	// folder's disk (AGENTBUS_TEST_DISK_FREE), read at every reading: tests
+	// only.
+	diskFree func() (int64, error)
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -1165,12 +1169,22 @@ func start(c config) (*service, error) {
 		// home) is in work/, where it reads only its own. The person's
 		// folders (folders.json) are on no list: they are shown, and the
 		// allow-list refuses them as it refuses all else.
+		//
+		// A walled turn's temp folder is in the machine's short root of them
+		// (engine.TurnTempRoot), in a folder of this runner's own: the wall
+		// hides the root whole, every runner's turns in it, and opens the
+		// turn's own folder only.
+		tempRoot := engine.TurnTempRoot(c.getenvOr())
 		wallFolders := func() (own, data []string) {
-			return []string{c.work}, append([]string{c.home}, c.hide...)
+			own = []string{c.work}
+			if tempRoot != "" { // "" in a test build given no root: no walled turn starts
+				own = append(own, tempRoot)
+			}
+			return own, append([]string{c.home}, c.hide...)
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
-			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
+			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1745,6 +1759,12 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		cfg.Storage = &runner.Storage{State: c.home, Work: c.work, Store: c.storePath(),
 			BlobCache: filepath.Join(c.home, cacheDir), Logs: filepath.Join(c.home, "logs")}
 		cfg.Storage.TestFree = c.diskFree
+		// A tight disk sweeps the blob cache at once, as its hourly sweep
+		// does (sweepCache).
+		cfg.Storage.SweepBlobCache = func(ctx context.Context) error {
+			_, _, err := store.Sweep(ctx, func(string) bool { return false }, jobs.SweepGrace)
+			return err
+		}
 	}
 	fs := folderSide(c.home, copiesIn(c.work), s.folders, store)
 	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs, Home: c.userHome}, fs

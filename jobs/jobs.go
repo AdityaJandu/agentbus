@@ -222,8 +222,23 @@ const (
 // and the free space on its disk. A runner sends it only to a control whose
 // answers name 16 or more, so a runner of 16 under a control of 15 is not
 // refused for the key; control still takes runners of 13 to 15, which send
-// none.
-const ProtocolVersion = 16
+// none. 17: storage carries how the disk stands against the runner's marks
+// (state, taking, why, freed_bytes, outside_bytes), and control hands no
+// turn to a runner whose report says taking is false
+// (queue.StorageReport.TakesTurns). A runner sends storage only to a control
+// whose answers name 17 or more, so a runner of 17 under a control of 16 is
+// not refused for the new keys; it reports no storage there, and its turns
+// are not held back. Control still takes runners of 13 to 16, whose reports
+// say nothing of taking: they take turns. 18: a report may carry logins
+// (queue.HomeLogin), each agent home on the machine, whether it is signed
+// in on a login of its own, and the tool's own line that signs it in, which
+// control reads when a turn of that agent starts (loginOf); a beat says when
+// it carried a probe of the homes (homes_probed); and an attempt says which
+// login its turn runs on (home_login). A runner sends logins only to a
+// control whose answers name 18 or more, so a runner of 18 under a control
+// of 17 is not refused for the key; control still takes runners of 13 to
+// 17, which send none.
+const ProtocolVersion = 18
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
@@ -704,7 +719,12 @@ type RunnerBeat struct {
 	// probe is carried probed once. Only such a beat makes the report fresh
 	// (reported_at): any other report replaces the report but leaves its
 	// age, so a stuck CLI probe goes stale whatever else is sent.
-	Probed       bool                `json:"probed,omitempty"`
+	Probed bool `json:"probed,omitempty"`
+	// HomesProbed says the same of the runner's probe of agents' homes
+	// (capabilities.logins, protocol 18): only such a beat makes those rows
+	// fresh (Runner.HomesReported), on their own clock, apart from the CLI
+	// rows'. A runner sends it only to a control of 18 or more.
+	HomesProbed  bool                `json:"homes_probed,omitempty"`
 	Capabilities *queue.Capabilities `json:"capabilities,omitempty"`
 }
 
@@ -811,7 +831,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		if newer {
 			s.recordPlans(rn, b.Capabilities)
 		}
-		got, err = s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation,
+		got, err = s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation, HomesProbed: b.HomesProbed,
 			Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
 	}
 	switch {
@@ -1288,14 +1308,19 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 	j, err := s.cfg.Queue.Current(rn.ID, a.ID, a.Number)
 	// A turn on its tool's own login gets no stand-in: its calls go to the
 	// vendor on the tool's own login, never through control's relay, and
-	// control holds no credential for them (own.go). Decided here, once,
-	// and pinned on the attempt (Attempt.OwnLogin): a start sent again gets
-	// the first one's decision, and the record reads it from the attempt.
+	// control holds no credential for them (own.go). Which login, and why
+	// the turn cannot start if it cannot, are one decision (loginChoice),
+	// made at the attempt's first start and pinned on it
+	// (queue.LoginChoice): a start sent again gets all of the first one's,
+	// never a part decided again; the record reads it from the attempt, and
+	// the runner applies it.
+	var pinned queue.LoginChoice
 	if err == nil {
-		if st.Attempt.OwnLogin, err = s.cfg.Queue.PinLogin(rn.ID, a.ID, a.Number, s.ownLogin(j)); err != nil {
+		if pinned, err = s.cfg.Queue.PinLogin(rn.ID, a.ID, a.Number, s.loginChoice(rn, j)); err != nil {
 			s.queueError(w, err)
 			return
 		}
+		st.Attempt.OwnLogin, st.Attempt.HomeLogin = pinned.Own, pinned.Home
 	}
 	if !st.Attempt.OwnLogin {
 		if st.StandIn = s.standIn(rn.ID, a.ID, a.Number); st.StandIn == "" {
@@ -1304,11 +1329,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		}
 	}
 	if err == nil {
-		if st.Attempt.OwnLogin {
-			st.Signin = s.loginWhy(rn, j)
-		} else {
-			st.Signin = s.signin(j)
-		}
+		st.Signin = pinned.Refused
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, j, a)
 			var se *settings.Error

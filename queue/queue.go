@@ -230,9 +230,9 @@ CREATE TABLE IF NOT EXISTS jobs (
 	updated      INTEGER NOT NULL,
 	ended        INTEGER,
 	tree         TEXT,
-	not_before   INTEGER
+	not_before   INTEGER,
+	idem_scope   TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX IF NOT EXISTS jobs_key ON jobs(team, idem_key) WHERE idem_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(team, state, created);
 CREATE INDEX IF NOT EXISTS jobs_session ON jobs(session, state);
 CREATE INDEX IF NOT EXISTS jobs_reviews ON jobs(json_extract(links, '$.reviews_job')) WHERE kind = 'review';
@@ -270,6 +270,8 @@ CREATE TABLE IF NOT EXISTS attempts (
 	rules       TEXT,
 	settings    TEXT,
 	own_login   INTEGER,
+	home_login  INTEGER,
+	login_refused TEXT,
 	UNIQUE(job, number)
 );
 CREATE INDEX IF NOT EXISTS attempts_runner ON attempts(runner, state);
@@ -937,6 +939,12 @@ type Attempt struct {
 	// when the attempt starts (PinLogin), and read from here by control and
 	// the runner alike: nothing decides it again.
 	OwnLogin bool `json:"own_login,omitempty"`
+	// HomeLogin: the attempt's turn, on its tool's own login, runs on the
+	// login in its agent's own home, not the one of the runner's user.
+	// Control alone decides it, from its runner's report, when the attempt
+	// starts (PinLogin, jobs' loginOf), and the runner applies it: it holds
+	// no reading of its own that could say otherwise.
+	HomeLogin bool `json:"home_login,omitempty"`
 }
 
 // Runner is one enrolled runner.
@@ -960,6 +968,10 @@ type Runner struct {
 	// Reported is when control last heard that Generation still stands: a
 	// report, or a beat naming it. Zero before the first.
 	Reported time.Time `json:"-"`
+	// HomesReported is when control last heard a beat that carried a probe
+	// of the runner's agent homes (Beat.HomesProbed): the age of the report's
+	// logins rows, apart from its CLI rows' (HomeLogin). Zero before the first.
+	HomesReported time.Time `json:"-"`
 	// ProbeEvery is the probe interval control gave the runner, which its
 	// report's age is measured in (Stale).
 	ProbeEvery time.Duration `json:"-"`
@@ -1502,6 +1514,11 @@ func (q *Queue) ExtendLeasesWhenAway(lease time.Duration) {
 // between the two cannot run out a lease the check left alive. Outside a
 // transaction, and on a queue nobody asked (ExtendLeasesWhenAway), which has no
 // check, it is the clock.
+// Now is the queue's clock: the one control stamps a runner's report by
+// (RunnerBeat), so a reading of the report's age (Runner.HomeLogin,
+// ReadCLI) takes its now from here.
+func (q *Queue) Now() time.Time { return q.now() }
+
 func (q *Queue) txNow() time.Time {
 	q.mu.Lock()
 	began, watching := q.began, q.awayLease != 0
@@ -1623,20 +1640,23 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-const runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since`
+const runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported`
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
 	var labels string
 	var caps, since, folderSince sql.NullString
 	var created, seen, probeMS int64
-	var reported, protocolAt, atOnce sql.NullInt64
+	var reported, protocolAt, atOnce, homesReported sql.NullInt64
 	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
-		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince); err != nil {
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported); err != nil {
 		return r, err
 	}
 	if reported.Valid {
 		r.Reported = fromNanos(reported.Int64)
+	}
+	if homesReported.Valid {
+		r.HomesReported = fromNanos(homesReported.Int64)
 	}
 	if protocolAt.Valid {
 		r.ProtocolAt = fromNanos(protocolAt.Int64)
@@ -1666,11 +1686,16 @@ func (q *Queue) Create(team, kind, key string, spec Spec, links Links) (job Job,
 // HasKey reports whether a job was already made with this idempotency key.
 // An empty key is never known.
 func (q *Queue) HasKey(team, key string) (bool, error) {
-	if key == "" {
+	return q.HasAskedKey(team, Asked{Key: key})
+}
+
+// HasAskedKey is HasKey for a key in its caller's scope (Asked).
+func (q *Queue) HasAskedKey(team string, k Asked) (bool, error) {
+	if k.Key == "" {
 		return false, nil
 	}
 	var n int
-	if err := q.rd.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&n); err != nil {
+	if err := q.rd.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND idem_scope = ? AND idem_key = ?`, team, k.Scope, k.Key).Scan(&n); err != nil {
 		return false, fmt.Errorf("queue: read key: %w", err)
 	}
 	return n > 0, nil
@@ -1726,10 +1751,11 @@ func jobCopyKey(a string) string {
 // never beside a turn of the person's. A barrier (discard, update, close,
 // put-away) waits for a command as for a turn, since it would change or remove
 // the copy under it. A turn does NOT wait for a command: the person can talk to
-// the session while its long command runs.
+// the session while its long command runs. A queued turn held by a full disk
+// holds no place (heldForDisk).
 func laneTake(now int64) string {
 	return jobCopyKey("o") + ` = ` + jobCopyKey("j") + `
-	AND (o.state IN ('taken','running') OR (o.state = 'queued' AND ` + due("o", now) + `
+	AND (o.state IN ('taken','running') OR (o.state = 'queued' AND ` + due("o", now) + ` AND NOT ` + heldForDisk("o") + `
 		AND ` + laneOrder("o", now) + ` < ` + laneOrder("j", now) + `))
 	AND ((j.kind IN ` + laneKinds + ` AND o.kind IN ` + laneKinds + `)
 		OR (j.kind = '` + KindExec + `' AND (o.kind IN ` + laneKinds + ` OR o.kind = '` + KindExec + `'))
@@ -1843,15 +1869,20 @@ func (q *Queue) TurnsAhead(team, id string) ([]string, error) {
 // queue's own jobs), and a job of a request tree that a cap binds is checked
 // in this transaction, whichever path asked for it.
 func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery) (job Job, created bool, err error) {
-	return q.createAt(team, kind, key, spec, links, budget, session, deliver, nil, nil)
+	return q.createAt(team, kind, key, spec, links, budget, session, deliver, nil, nil, nil)
 }
 
 // createAt is create for a job no runner takes before notBefore (nil: at once).
 // guard, when set, runs in the job's own transaction once the key names no
 // job yet, before anything is written: an error from it makes nothing and is
 // returned. A delivery that must still be due when it is made says so there
-// (releaseHeld).
-func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error) (job Job, created bool, err error) {
+// (releaseHeld). opens, set only for a turn that opens its session
+// (CreateOpeningTurn), names the request by what it sent (opening.sent, the
+// key's fingerprint) and writes that session: its write runs in the same
+// transaction last, once every refusal was checked and the job is written,
+// and an error from it makes nothing and is returned. Such a session is
+// AgentBus's own (Spec.Made), as its write records it.
+func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
 	// Every turn in a copy (an isolated copy, or a worktree) runs in its
 	// workspace's wall, Copy or Sandbox, on a runner that can build it;
 	// control decides it, never a caller.
@@ -1859,8 +1890,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	// Whether AgentBus made the session is control's record's, so it is read
 	// here, where every turn job in an existing session is made: the
 	// person's (POST /api/v0/turns) and a delivered result's alike.
-	spec.Made = false
-	if kind == KindTurn && session != "" && q.made != nil {
+	opensSession := opens != nil && opens.write != nil
+	spec.Made = opensSession
+	if kind == KindTurn && session != "" && q.made != nil && !opensSession {
 		if spec.Made, err = q.made(session); err != nil {
 			return job, false, err
 		}
@@ -1873,21 +1905,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	if deliver != nil {
 		deliverTo = deliver.Session
 	}
-	// The request's hash: spec as asked, with links l (hashLinks(links), or
-	// as 0.6.15 and 0.6.16 hashed them, below).
-	hashFor := func(spec Spec, l Links) (string, error) {
-		specBytes, err := spec.asked().hashBytes()
-		if err != nil {
-			return "", err
-		}
-		return hashOf(struct {
-			Kind     string          `json:"kind"`
-			Spec     json.RawMessage `json:"spec"`
-			Links    Links           `json:"links"`
-			Delivery string          `json:"delivery,omitempty"`
-		}{kind, specBytes, l, deliverTo}), nil
+	// A request named by what it sent is kept under its key in its caller's
+	// scope (Asked); every other job's key is in the scope of none.
+	var asked Asked
+	if opens != nil {
+		asked = opens.asked
 	}
-	hash, err := hashFor(spec, hashLinks(links))
+	sent, scope := asked.Sent, asked.Scope
+	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, sent)
 	if err != nil {
 		return job, false, err
 	}
@@ -1900,46 +1925,10 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	}
 	err = q.tx(func(tx *sql.Tx) error {
 		if key != "" {
-			var id, h, awaited, jobLinks string
-			err := tx.QueryRow(`SELECT id, request_hash, COALESCE(json_extract(spec, '$.awaited'), ''), links FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h, &awaited, &jobLinks)
-			// was is the request as the key's job was asked.
-			was := spec
-			if err == nil && h != hash && awaited != "" && spec.Awaits == "" {
-				// The key's turn waited for its workspace, so it was asked
-				// with no folders; this retry comes once the workspace is
-				// made, and names them (awaits.go).
-				was.Awaits = awaited
-				if hash, err = hashFor(was, hashLinks(links)); err != nil {
-					return err
-				}
-			}
-			if err == nil {
-				if h != hash {
-					// compat 0.6.17: drop the keyed hash. From 0.6.15 until
-					// this change the API key a turn was asked with was hashed
-					// into its request (hashLinks left it in), and a job made
-					// then keeps that hash. So a hash that differs is compared
-					// once more with the request as it was hashed then: was,
-					// with the API key the job was made with, from its stored
-					// links, whichever one sent this retry. A request of other
-					// fields differs there too.
-					var first Links
-					_ = json.Unmarshal([]byte(jobLinks), &first)
-					keyed := hashLinks(links)
-					keyed.KeyID, keyed.KeyName = first.KeyID, first.KeyName
-					old, err := hashFor(was, keyed)
-					if err != nil {
-						return err
-					}
-					if h != old {
-						return ErrKeyConflict
-					}
-				}
+			id, err := keyedJob(tx, team, scope, key, kind, spec, links, deliverTo, sent)
+			if err != nil || id != "" {
 				job.ID = id
-				return nil
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("queue: read job: %w", err)
+				return err
 			}
 		}
 		// A new turn is held to its agent's mode: its workspace never gives it
@@ -2052,8 +2041,8 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if notBefore != nil {
 			nb = nanos(*notBefore)
 		}
-		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, idem_scope, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, scope, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
 		// A turn made after the check it waits for ended is settled now
@@ -2086,6 +2075,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 				return fmt.Errorf("queue: write delivery on: %w", err)
 			}
 		}
+		if opensSession {
+			if err := opens.write(tx); err != nil {
+				return err
+			}
+		}
 		created = true
 		return nil
 	})
@@ -2097,6 +2091,137 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	}
 	job, err = q.Get(team, job.ID)
 	return job, created, err
+}
+
+// requestHashOf is a request's hash. A request named by what it sent (sent,
+// the caller's fingerprint of every field it sent: POST /api/v0/turns) is
+// kind and sent, and nothing control filled in.
+// Otherwise it is kind, spec as asked, links l (hashLinks(links), or as
+// 0.6.15 and 0.6.16 hashed them, keyedJob) and the session its result is
+// delivered to.
+func requestHashOf(kind string, spec Spec, l Links, deliverTo, sent string) (string, error) {
+	if sent != "" {
+		return hashOf(struct {
+			Kind string `json:"kind"`
+			Sent string `json:"sent"`
+		}{kind, sent}), nil
+	}
+	specBytes, err := spec.asked().hashBytes()
+	if err != nil {
+		return "", err
+	}
+	return hashOf(struct {
+		Kind     string          `json:"kind"`
+		Spec     json.RawMessage `json:"spec"`
+		Links    Links           `json:"links"`
+		Delivery string          `json:"delivery,omitempty"`
+	}{kind, specBytes, l, deliverTo}), nil
+}
+
+// keyedJob is the one lookup of an idempotency key, key in scope (Asked):
+// the id of the job key made, when the request is the one it was made for;
+// "" when key made none; ErrKeyConflict when it made a job of another
+// request. createAt and TurnOfKey both ask it. A request named by what it
+// sent (sent) is matched on that alone, and spec is not read (TurnOfKey
+// sends none): a job whose hash is of a spec is another request.
+func keyedJob(tx *sql.Tx, team, scope, key, kind string, spec Spec, links Links, deliverTo, sent string) (string, error) {
+	var id, h, awaited, jobLinks string
+	err := tx.QueryRow(`SELECT id, request_hash, COALESCE(json_extract(spec, '$.awaited'), ''), links FROM jobs WHERE team = ? AND idem_scope = ? AND idem_key = ?`, team, scope, key).Scan(&id, &h, &awaited, &jobLinks)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("queue: read job: %w", err)
+	}
+	if sent != "" {
+		hash, err := requestHashOf(kind, Spec{}, Links{}, deliverTo, sent)
+		if err != nil {
+			return "", err
+		}
+		if h != hash {
+			return "", ErrKeyConflict
+		}
+		return id, nil
+	}
+	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, "")
+	if err != nil {
+		return "", err
+	}
+	// was is the request as the key's job was asked.
+	was := spec
+	if h != hash && awaited != "" && spec.Awaits == "" {
+		// The key's turn waited for its workspace, so it was asked
+		// with no folders; this retry comes once the workspace is
+		// made, and names them (awaits.go).
+		was.Awaits = awaited
+		if hash, err = requestHashOf(kind, was, hashLinks(links), deliverTo, ""); err != nil {
+			return "", err
+		}
+	}
+	if h != hash {
+		// compat 0.6.17: drop the keyed hash. From 0.6.15 until
+		// this change the API key a turn was asked with was hashed
+		// into its request (hashLinks left it in), and a job made
+		// then keeps that hash. So a hash that differs is compared
+		// once more with the request as it was hashed then: was,
+		// with the API key the job was made with, from its stored
+		// links, whichever one sent this retry. A request of other
+		// fields differs there too.
+		var first Links
+		_ = json.Unmarshal([]byte(jobLinks), &first)
+		keyed := hashLinks(links)
+		keyed.KeyID, keyed.KeyName = first.KeyID, first.KeyName
+		old, err := requestHashOf(kind, was, keyed, deliverTo, "")
+		if err != nil {
+			return "", err
+		}
+		if h != old {
+			return "", ErrKeyConflict
+		}
+	}
+	return id, nil
+}
+
+// Asked is a turn request's idempotency key as its caller sent it, in its
+// caller's scope, and the request's fingerprint: every field it sent, as
+// sent (the API's turnFingerprint). The job keeps Key as sent, the key every
+// reader is shown; Scope is only where the queue indexes it, so the same key
+// from two callers is two keys.
+type Asked struct {
+	Key   string
+	Scope string
+	Sent  string
+}
+
+// Scoped is the key in its scope as one string, for an index that holds one
+// (the record's key of the session a first turn opens). Scopes end where '/'
+// is, which no key sent holds.
+func (k Asked) Scoped() string {
+	if k.Scope == "" {
+		return k.Key
+	}
+	return k.Scope + "/" + k.Key
+}
+
+// TurnOfKey is the turn job k's key made for the request k names (keyedJob,
+// the lookup createAt makes): found false when it made none, ErrKeyConflict
+// when it made a job of another request. It writes nothing, so a caller
+// asks it before reading anything a retry must not be refused by.
+func (q *Queue) TurnOfKey(team string, k Asked) (job Job, found bool, err error) {
+	if k.Key == "" || k.Sent == "" {
+		return Job{}, false, nil
+	}
+	tx, err := q.rd.Begin()
+	if err != nil {
+		return Job{}, false, fmt.Errorf("queue: begin: %w", err)
+	}
+	id, err := keyedJob(tx, team, k.Scope, k.Key, KindTurn, Spec{}, Links{}, "", k.Sent)
+	_ = tx.Rollback()
+	if err != nil || id == "" {
+		return Job{}, false, err
+	}
+	job, err = q.Get(team, id)
+	return job, err == nil, err
 }
 
 // B15: the verdict and findings columns are no longer read (review is a normal
@@ -2152,7 +2277,7 @@ func scanJob(s scanner) (Job, error) {
 // attemptCols reads an attempt, and whether its runner reported its turn
 // started (the turn.created event).
 const attemptCols = `id, job, number, runner, state, lease_until, taken, started, ended, reason, result, last_seq, expected_seq, COALESCE(rules, ''),
-	EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt = attempts.id AND e.kind = 'turn.created'), COALESCE(own_login, 0)`
+	EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt = attempts.id AND e.kind = 'turn.created'), COALESCE(own_login, 0), COALESCE(home_login, 0)`
 
 func scanAttempt(s scanner) (Attempt, error) {
 	var a Attempt
@@ -2161,7 +2286,7 @@ func scanAttempt(s scanner) (Attempt, error) {
 	var result sql.NullString
 	var expected sql.NullInt64
 	if err := s.Scan(&a.ID, &a.Job, &a.Number, &a.Runner, &a.State, &lease, &taken, &started, &ended, &a.Reason, &result, &a.LastSeq, &expected,
-		&a.Rules, &a.TurnStarted, &a.OwnLogin); err != nil {
+		&a.Rules, &a.TurnStarted, &a.OwnLogin, &a.HomeLogin); err != nil {
 		return a, err
 	}
 	if expected.Valid {
@@ -2976,20 +3101,34 @@ func (q *Queue) PinRules(runnerID, attemptID string, number int, rules string, s
 	return pinned, pinnedSnap, err
 }
 
-// PinLogin records own as whether the attempt's turn runs on its tool's own
-// login (Attempt.OwnLogin), once: an attempt that has it keeps it, so a start
-// sent again, or a control restarted with other settings, gets what the
-// first start decided. It returns the attempt's decision.
-func (q *Queue) PinLogin(runnerID, attemptID string, number int, own bool) (pinned bool, err error) {
+// LoginChoice is control's one decision of how an attempt's turn reaches
+// its model: on its tool's own login (Own, else a key through control's
+// relay), on the login in its agent's own home (Home, only with Own), and
+// why it cannot start now (Refused, "" when it can). One value, decided at
+// the attempt's first start (PinLogin) and kept for every retry of that
+// start: a retry never recomputes part of it. A new attempt decides again.
+type LoginChoice struct {
+	Own, Home bool
+	Refused   string
+}
+
+// PinLogin records c on the attempt, once: an attempt that has a choice
+// keeps it, so a start sent again, or a control restarted with other
+// settings or a newer report, gets what the first start decided, all of
+// it. It returns the attempt's choice (Attempt.OwnLogin, Attempt.HomeLogin
+// carry its first two parts to the runner).
+func (q *Queue) PinLogin(runnerID, attemptID string, number int, c LoginChoice) (pinned LoginChoice, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		a, _, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE attempts SET own_login = ? WHERE id = ? AND own_login IS NULL`, own, a.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE attempts SET own_login = ?, home_login = ?, login_refused = ? WHERE id = ? AND own_login IS NULL`,
+			c.Own, c.Own && c.Home, c.Refused, a.ID); err != nil {
 			return fmt.Errorf("queue: write attempt: %w", err)
 		}
-		return tx.QueryRow(`SELECT COALESCE(own_login, 0) FROM attempts WHERE id = ?`, a.ID).Scan(&pinned)
+		return tx.QueryRow(`SELECT COALESCE(own_login, 0), COALESCE(home_login, 0), COALESCE(login_refused, '') FROM attempts WHERE id = ?`,
+			a.ID).Scan(&pinned.Own, &pinned.Home, &pinned.Refused)
 	})
 	return pinned, err
 }
@@ -3364,6 +3503,13 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 				return err
 			}
 		}
+		// A close or put-away that finished and removed the copy ends, in the
+		// same write, the turns of its workspace queued before it (lanes.go).
+		if (j.Kind == KindClose || j.Kind == KindPutAway) && f.Status == Finished {
+			if err := endClosedTx(tx, j.Team, j.ID, now); err != nil {
+				return err
+			}
+		}
 		// Held before the end commits, and for the first finish only
 		// (folder.go, keepShown).
 		q.keepShown(j.ID, shown)
@@ -3520,11 +3666,8 @@ func (q *Queue) Workspace(team string, ws ids.WorkspaceID) (w Workspace, ok bool
 // session into its workspace id, so routing, affinity, the copy row and the
 // workspace.applied event all agree; nothing else casts a session to a
 // workspace. It takes a job's own recorded session, never an unvalidated id.
-func CopyKey(workspace ids.WorkspaceID, session string) ids.WorkspaceID {
-	if workspace != "" {
-		return workspace
-	}
-	return ids.WorkspaceID(session)
+func CopyKey(ws ids.WorkspaceID, session string) ids.WorkspaceID {
+	return ids.WorkspaceID(workspace.KeyOf(string(ws), session).String())
 }
 
 // workspaceID is the workspace a session's turns run in, read from its latest

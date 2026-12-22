@@ -52,7 +52,6 @@ var clockAllowed = map[string]int{
 	// Times stamped on events, files and names: what the record says, no span.
 	"jobs/login.go":              1,
 	"jobs/outcome.go":            2,
-	"jobs/own.go":                1, // the login's read time
 	"jobs/parts.go":              1, // a part's age, PartsMaxAge (real)
 	"isolation/checkpoints.go":   2, // a checkpoint's time; a temp file's name
 	"isolation/copy.go":          3, // when a copy began, against files' change times
@@ -66,7 +65,6 @@ var clockAllowed = map[string]int{
 	"store/calls.go":             1,
 	"store/consumer.go":          3, // two row times; the wait for new events (a pace)
 	"store/workspace.go":         1,
-	"runner/storage.go":          1,  // the time a measure is stamped with
 	"cmd/agentbus/record.go":     3,  // a receipt's time; the lock wait's pause (a pace, twice)
 	"cmd/agentbus/requestlog.go": 2,  // a refused body's read deadline (real: Go's server owns it)
 	"blobs/blobs.go":             5,  // a touch's age; a temp name; the sweep's now; blob ages (real, clock)
